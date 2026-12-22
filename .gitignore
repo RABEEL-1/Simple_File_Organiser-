@@ -1,0 +1,6 @@
+venv/
+__pycache__/
+*.pyc
+.github/modernize/
+*.sqlite3
+settings.json
