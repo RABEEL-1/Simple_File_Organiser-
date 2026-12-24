@@ -2,6 +2,8 @@
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
 import os
+import queue
+import threading
 from theme_manager import ThemeManager
 from organiser import (
     organise_files,
@@ -29,8 +31,16 @@ class FileOrganiserApp:
         self.preview_tree = None
         self._preview_bindings = {}
         self.organising = False
+        self.scanning = False
         self._confirmation_pending = False
         self._confirmation_dialog = None
+        self._organising_queue = None
+        self._organising_thread = None
+        self._organising_total = 0
+        self._scan_queue = None
+        self._scan_thread = None
+        self._scan_purpose = None
+        self._scan_folder_path = None
 
         self.create_sidebar()
         self.create_main_content()
@@ -211,6 +221,7 @@ class FileOrganiserApp:
             pady=(0, 20)
         )
 
+        self._configure_progressbar_style()
 
         folder_title = tk.Label(
             folder_frame,
@@ -297,6 +308,38 @@ class FileOrganiserApp:
         )
         self.organise_button.grid(row=1, column=1, sticky="ew", padx=(5, 0), pady=4)
 
+        progress_frame = tk.Frame(folder_frame, bg=self.theme_manager.color("surface"))
+        progress_frame.pack(fill="x", pady=(8, 0))
+
+        self.progress_bar = ttk.Progressbar(
+            progress_frame,
+            style=self._progressbar_style_name,
+            mode="determinate",
+            maximum=100
+        )
+        self.progress_bar.pack(fill="x")
+
+        progress_labels = tk.Frame(progress_frame, bg=self.theme_manager.color("surface"))
+        progress_labels.pack(fill="x", pady=(6, 0))
+
+        self.progress_count_label = tk.Label(
+            progress_labels,
+            text="Processed 0 of 0 files",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 10)
+        )
+        self.progress_count_label.pack(side="left")
+
+        self.progress_percent_label = tk.Label(
+            progress_labels,
+            text="0%",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 10, "bold")
+        )
+        self.progress_percent_label.pack(side="right")
+
 
     def _show_content_page(self, page):
         if self.current_page is page:
@@ -310,6 +353,39 @@ class FileOrganiserApp:
     def show_dashboard_page(self):
         self._show_content_page(self.dashboard_page)
 
+
+    def _configure_progressbar_style(self):
+        style = ttk.Style(self.root)
+        self._progressbar_style_name = "FileOrganiser.Horizontal.TProgressbar"
+        trough_element = "FileOrganiser.Progressbar.trough"
+        bar_element = "FileOrganiser.Progressbar.pbar"
+
+        existing_elements = style.element_names()
+        if trough_element not in existing_elements:
+            style.element_create(
+                trough_element,
+                "from",
+                "clam",
+                "Horizontal.Progressbar.trough"
+            )
+        if bar_element not in existing_elements:
+            style.element_create(
+                bar_element,
+                "from",
+                "clam",
+                "Horizontal.Progressbar.pbar"
+            )
+
+        style.layout(
+            self._progressbar_style_name,
+            [(
+                trough_element,
+                {
+                    "sticky": "nswe",
+                    "children": [(bar_element, {"side": "left", "sticky": "ns"})]
+                }
+            )]
+        )
 
     # ==========================
     # STATISTICS CARDS
@@ -361,8 +437,9 @@ class FileOrganiserApp:
     # ==========================
 
     def browse_folder(self):
-        if self.organising:
+        if self.organising or self.scanning:
             return
+
         folder = filedialog.askdirectory(
             title="Select a folder to organise"
         )
@@ -370,30 +447,33 @@ class FileOrganiserApp:
         if folder:
             self._select_folder(folder)
 
-    def _select_folder(self, folder_path):
+    def _select_folder(self, folder_path, scan_purpose="detection"):
         self.selected_folder = folder_path
         self.files_detected = 0
         self.files_organised = 0
         self.files_detected_label.config(text=self.files_detected)
         self.files_organised_label.config(text=self.files_organised)
+        self._reset_progress_display()
         self.folder_label.config(text=folder_path, fg=self.theme_manager.color("text"))
-        try:
-            self.files_detected = len(scan_files(folder_path))
-        except OSError as error:
-            messagebox.showerror(
-                "Scanning error",
-                f"Could not scan the selected folder:\n{folder_path}\n\n{error}"
-            )
-            return
-        self.files_detected_label.config(text=self.files_detected)
+        self._start_file_scan(folder_path, purpose=scan_purpose)
 
+    def _reset_progress_display(self):
+        self._organising_total = 0
+        self.progress_bar.stop()
+        self.progress_bar.configure(
+            mode="determinate",
+            maximum=100,
+            value=0
+        )
+        self.progress_percent_label.config(text="0%")
+        self.progress_count_label.config(text="Processed 0 of 0 files")
     def preview_files(self):
         if self.preview_window is not None and self.preview_window.winfo_exists():
             self.preview_window.lift()
             self.preview_window.focus_force()
             return
 
-        if self.organising:
+        if self.organising or self.scanning:
             return
 
         if not self.selected_folder:
@@ -403,15 +483,112 @@ class FileOrganiserApp:
         )
             return
 
-        try:
-            files = scan_files(self.selected_folder)
-        except OSError as error:
-            messagebox.showerror("Scanning error", f"Could not scan the selected folder:\n{error}")
+        self._start_file_scan(self.selected_folder, purpose="preview")
+
+    def _start_file_scan(self, folder_path, purpose):
+        if self.organising or self.scanning:
             return
+
+        self.scanning = True
+        self._scan_purpose = purpose
+        self._scan_folder_path = folder_path
+        self._scan_queue = queue.Queue()
+        self.files_detected_label.config(text="...")
+        self._set_organising_controls_enabled(False)
+
+        self._scan_thread = threading.Thread(
+            target=self._scan_in_background,
+            args=(folder_path, self._scan_queue),
+            daemon=True
+        )
+        try:
+            self._scan_thread.start()
+        except Exception as error:
+            self.scanning = False
+            if purpose == "organise_confirmation":
+                self._confirmation_pending = False
+            self._set_organising_controls_enabled(True)
+            self._scan_queue = None
+            self._scan_thread = None
+            self.files_detected = 0
+            self.files_detected_label.config(text=0)
+            messagebox.showerror(
+                "Scanning error",
+                f"Could not start scanning the selected folder:\n{error}"
+            )
+            return
+
+        self.root.after(50, self._poll_file_scan_queue)
+
+    def _scan_in_background(self, folder_path, result_queue):
+        try:
+            result_queue.put(("complete", scan_files(folder_path)))
+        except Exception as error:
+            result_queue.put(("error", str(error)))
+
+    def _poll_file_scan_queue(self):
+        if not self.scanning or self._scan_queue is None:
+            return
+
+        try:
+            result = self._scan_queue.get_nowait()
+        except queue.Empty:
+            if self._scan_thread is not None and not self._scan_thread.is_alive():
+                self._finish_file_scan(
+                    "error",
+                    "The scan stopped before returning a result."
+                )
+                return
+            self.root.after(50, self._poll_file_scan_queue)
+            return
+
+        self._finish_file_scan(*result)
+
+    def _finish_file_scan(self, result_type, result):
+        purpose = self._scan_purpose
+        folder_path = self._scan_folder_path
+        self.scanning = False
+        self._set_organising_controls_enabled(True)
+        self._scan_queue = None
+        self._scan_thread = None
+        self._scan_purpose = None
+        self._scan_folder_path = None
+
+        if folder_path != self.selected_folder:
+            if purpose == "organise_confirmation":
+                self._confirmation_pending = False
+            return
+
+        if result_type == "error":
+            if purpose == "organise_confirmation":
+                self._confirmation_pending = False
+            self.files_detected = 0
+            self.files_detected_label.config(text=0)
+            messagebox.showerror(
+                "Scanning error",
+                f"Could not scan the selected folder:\n{folder_path}\n\n{result}"
+            )
+            return
+
+        files = result
         self.files_detected = len(files)
         self.files_detected_label.config(text=self.files_detected)
-        self._show_preview_window(files)
-
+        if purpose == "preview":
+            self._show_preview_window(files)
+        elif purpose == "organise_confirmation":
+            if not os.path.isdir(folder_path):
+                self._confirmation_pending = False
+                messagebox.showerror(
+                    "Folder Unavailable",
+                    f"The selected folder is no longer available:\n{folder_path}"
+                )
+                return
+            confirmed = self._show_organise_confirmation_dialog(
+                folder_path, len(files)
+            )
+            self._confirmation_pending = False
+            if confirmed:
+                self._begin_organising(folder_path)
 
     def _show_preview_window(self, files):
         preview_window = tk.Toplevel(self.root)
@@ -784,7 +961,7 @@ class FileOrganiserApp:
         return result["confirmed"]
 
     def run_organising(self):
-        if (self.organising or self._confirmation_pending
+        if (self.organising or self.scanning or self._confirmation_pending
                 or (self._confirmation_dialog is not None
                     and self._confirmation_dialog.winfo_exists())):
             return
@@ -802,23 +979,11 @@ class FileOrganiserApp:
             )
             return
 
-        folder_path = self.selected_folder
-        try:
-            files_detected = len(scan_files(folder_path))
-        except OSError as error:
-            messagebox.showerror("Scanning error", f"Could not scan the selected folder:\n{error}")
-            return
-        self.files_detected = files_detected
-        self.files_detected_label.config(text=self.files_detected)
-
         self._confirmation_pending = True
-        confirmed = self._show_organise_confirmation_dialog(folder_path, files_detected)
-        self._confirmation_pending = False
-        if confirmed:
-            self._begin_organising(folder_path)
+        self._start_file_scan(self.selected_folder, purpose="organise_confirmation")
 
     def _begin_organising(self, folder_path):
-        if self.organising or folder_path != self.selected_folder:
+        if self.organising or self.scanning or folder_path != self.selected_folder:
             return
         if not os.path.isdir(folder_path):
             messagebox.showerror(
@@ -828,22 +993,148 @@ class FileOrganiserApp:
             return
 
         self.organising = True
+        self._organising_total = 0
+        self.files_detected = 0
+        self.files_detected_label.config(text=self.files_detected)
         self.files_organised = 0
         self.files_organised_label.config(text=self.files_organised)
-        try:
-            organised_count, errors = organise_files(folder_path)
-        except Exception as error:
-            self.organising = False
-            messagebox.showerror("Organisation Error", str(error))
-            return
-        self._finish_organising(organised_count, errors)
+        self._reset_progress_display()
+        self.progress_bar.configure(mode="indeterminate", maximum=100, value=0)
+        self.progress_bar.start(10)
+        self.progress_count_label.config(text="Scanning folder...")
+        self.progress_percent_label.config(text="...")
+        self._set_organising_controls_enabled(False)
 
+        self._organising_queue = queue.Queue()
+        self._organising_thread = threading.Thread(
+            target=self._organise_in_background,
+            args=(folder_path, self._organising_queue),
+            daemon=True
+        )
+
+        try:
+            self._organising_thread.start()
+        except Exception as error:
+            self._finish_organising_error(
+                f"Could not start the background operation: {error}"
+            )
+            return
+
+        self.root.after(50, self._poll_organising_queue)
+
+    def _set_organising_controls_enabled(self, enabled):
+        state = "normal" if enabled else "disabled"
+        self.browse_button.config(state=state)
+        self.preview_button.config(state=state)
+        self.organise_button.config(state=state)
+
+    def _organise_in_background(self, folder_path, result_queue):
+        def report_progress(processed_count, total_files):
+            result_queue.put(("progress", processed_count, total_files))
+
+        try:
+            try:
+                delay_seconds = max(
+                    0.0,
+                    float(os.environ.get("FILE_ORGANISER_TEST_DELAY_SECONDS", "0"))
+                )
+            except (TypeError, ValueError):
+                delay_seconds = 0.0
+
+            organised_count, errors = organise_files(
+                folder_path,
+                progress_callback=report_progress,
+                delay_seconds=delay_seconds
+            )
+            result_queue.put(("complete", organised_count, errors))
+        except Exception as error:
+            result_queue.put(("error", str(error)))
+
+    def _poll_organising_queue(self):
+        if not self.organising or self._organising_queue is None:
+            return
+
+        latest_progress = None
+        terminal_event = None
+        for _ in range(250):
+            try:
+                event = self._organising_queue.get_nowait()
+            except queue.Empty:
+                break
+
+            if event[0] == "progress":
+                latest_progress = event[1:]
+            else:
+                terminal_event = event
+                break
+
+        if latest_progress is not None:
+            self._update_organising_progress(*latest_progress)
+
+        if terminal_event is not None:
+            if terminal_event[0] == "complete":
+                self._finish_organising(*terminal_event[1:])
+            else:
+                self._finish_organising_error(*terminal_event[1:])
+            return
+
+        if self._organising_thread is not None and not self._organising_thread.is_alive():
+            self._finish_organising_error(
+                "The background operation stopped before returning a result."
+            )
+            return
+
+        delay = 10 if not self._organising_queue.empty() else 50
+        self.root.after(delay, self._poll_organising_queue)
+
+    def _update_organising_progress(self, processed_count, total_files):
+        if str(self.progress_bar["mode"]) == "indeterminate":
+            self.progress_bar.stop()
+            self.progress_bar.configure(
+                mode="determinate",
+                maximum=max(total_files, 1),
+                value=processed_count
+            )
+
+        self._organising_total = total_files
+        self.files_detected = total_files
+        self.files_detected_label.config(text=self.files_detected)
+        self.progress_bar.configure(
+            maximum=max(total_files, 1),
+            value=processed_count
+        )
+        percentage = int(processed_count * 100 / total_files) if total_files else 0
+        self.progress_percent_label.config(text=f"{percentage}%")
+        self.progress_count_label.config(
+            text=f"Processed {processed_count} of {total_files} files"
+        )
 
     def _finish_organising(self, organised_count, errors):
-        self.organising = False
+        self._stop_organising_progress()
         self.files_organised = organised_count
         self.files_organised_label.config(text=self.files_organised)
 
+        if self._organising_total == 0 and errors:
+            self._restore_organising_controls()
+            self.progress_count_label.config(text="Could not scan folder")
+            messagebox.showerror(
+                "Folder access error",
+                "The selected folder could not be scanned:\n\n" + "\n".join(errors[:5])
+            )
+            return
+
+        completed_value = max(self._organising_total, 1)
+        self.progress_bar.configure(
+            maximum=completed_value,
+            value=completed_value
+        )
+        self.progress_percent_label.config(text="100%")
+        if self._organising_total:
+            self.progress_count_label.config(
+                text=f"Processed {self._organising_total} of {self._organising_total} files"
+            )
+
+        self._restore_organising_controls()
         message = f"Successfully organised {organised_count} file(s)."
         if errors:
             message += "\n\nSome files could not be moved:\n"
@@ -852,3 +1143,20 @@ class FileOrganiserApp:
                 message += f"\n...and {len(errors) - 5} more error(s)."
 
         messagebox.showinfo("Organisation Complete", message)
+
+
+    def _finish_organising_error(self, error_message):
+        self._stop_organising_progress()
+        self._restore_organising_controls()
+        self.progress_count_label.config(text="Organisation failed")
+        messagebox.showerror("Organisation Error", error_message)
+
+    def _stop_organising_progress(self):
+        self.progress_bar.stop()
+        self.progress_bar.configure(mode="determinate")
+
+    def _restore_organising_controls(self):
+        self.organising = False
+        self._set_organising_controls_enabled(True)
+        self._organising_thread = None
+        self._organising_queue = None

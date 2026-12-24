@@ -1,6 +1,7 @@
 
 import os
 import shutil
+import time
 
 FILE_CATEGORIES = {
     "Images": [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"],
@@ -35,15 +36,23 @@ def scan_files(folder_path):
 
     return files
 
-def organise_files(folder_path):
+def organise_files(folder_path, progress_callback=None, delay_seconds=0.0):
     organised_count = 0
     errors = []
+    processed_count = 0
 
     try:
+        delay_seconds = max(0.0, float(delay_seconds))
         files = scan_files(folder_path)
     except OSError as error:
         errors.append(str(error))
+        if progress_callback is not None:
+            progress_callback(0, 0)
         return organised_count, errors
+
+    total_files = len(files)
+    if progress_callback is not None:
+        progress_callback(processed_count, total_files)
 
     for filename, _extension, category, source_path in files:
         try:
@@ -74,5 +83,11 @@ def organise_files(folder_path):
 
         except OSError as error:
             errors.append(f"{filename}: {error}")
+
+        processed_count += 1
+        if progress_callback is not None:
+            progress_callback(processed_count, total_files)
+        if delay_seconds:
+            time.sleep(delay_seconds)
 
     return organised_count, errors
