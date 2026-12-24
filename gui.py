@@ -1,9 +1,11 @@
 
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
+from datetime import datetime, timezone
 import os
 import queue
 import threading
+from activity_history import ActivityHistory
 from theme_manager import ThemeManager
 from organiser import (
     organise_files,
@@ -41,6 +43,12 @@ class FileOrganiserApp:
         self._scan_thread = None
         self._scan_purpose = None
         self._scan_folder_path = None
+        self._operation_folder_path = ""
+        self._operation_started_at = None
+        self._history_error_reported = False
+        self.activity_history = (
+            activity_history if activity_history is not None else ActivityHistory()
+        )
 
         self.create_sidebar()
         self.create_main_content()
@@ -72,9 +80,10 @@ class FileOrganiserApp:
         app_name.pack(pady=30)
 
         # Navigation buttons
-        buttons = ["Dashboard"]
+        buttons = ["Dashboard", "Activity"]
         page_commands = {
             "Dashboard": self.show_dashboard_page,
+            "Activity": self.show_activity_page,
         }
         self.navigation_buttons = {}
 
@@ -340,6 +349,171 @@ class FileOrganiserApp:
         )
         self.progress_percent_label.pack(side="right")
 
+        self._create_activity_page()
+
+
+    def _create_activity_page(self):
+        self.activity_page = tk.Frame(self.main_content, bg=self.theme_manager.color("page"))
+
+        heading = tk.Label(
+            self.activity_page,
+            text="Activity History",
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 24, "bold")
+        )
+        heading.pack(anchor="w", padx=30, pady=(18, 4))
+
+        toolbar = tk.Frame(self.activity_page, bg=self.theme_manager.color("page"))
+        toolbar.pack(fill="x", padx=30, pady=(0, 12))
+
+        description = tk.Label(
+            toolbar,
+            text="Past file organisation operations, newest first.",
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 10)
+        )
+        description.pack(side="left")
+
+        refresh_button = tk.Button(
+            toolbar,
+            text="Refresh",
+            command=self._refresh_activity_history,
+            bg=self.theme_manager.color("control"),
+            fg=self.theme_manager.color("text"),
+            activebackground=self.theme_manager.color("control_hover"),
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            padx=14,
+            pady=6,
+            cursor="hand2"
+        )
+        refresh_button.pack(side="right")
+        self.clear_activity_button = tk.Button(
+            toolbar,
+            text="Clear Activity",
+            command=self.clear_activity_history,
+            bg=self.theme_manager.color("danger_surface"),
+            fg=self.theme_manager.color("danger_text"),
+            activebackground=self.theme_manager.color("danger_surface_hover"),
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            padx=14,
+            pady=6,
+            cursor="hand2"
+        )
+        self.clear_activity_button.pack(side="right", padx=(0, 8))
+
+        table_frame = tk.Frame(self.activity_page, bg=self.theme_manager.color("surface"))
+        table_frame.pack(fill="both", expand=True, padx=30, pady=(0, 24))
+        table_frame.grid_rowconfigure(0, weight=1)
+        table_frame.grid_columnconfigure(0, weight=1)
+
+        columns = (
+            "occurred_at",
+            "folder_path",
+            "files_detected",
+            "files_organised",
+            "failed_operations",
+            "status"
+        )
+        self.activity_tree = ttk.Treeview(
+            table_frame,
+            columns=columns,
+            show="headings",
+            height=15,
+            style="FileActivity.Treeview"
+        )
+        headings = {
+            "occurred_at": "Date and Time",
+            "folder_path": "Folder",
+            "files_detected": "Detected",
+            "files_organised": "Organised",
+            "failed_operations": "Failed",
+            "status": "Status"
+        }
+        widths = {
+            "occurred_at": 120,
+            "folder_path": 230,
+            "files_detected": 70,
+            "files_organised": 75,
+            "failed_operations": 65,
+            "status": 135
+        }
+        self._activity_column_weights = {
+            "occurred_at": (0.17, 100),
+            "folder_path": (0.40, 150),
+            "files_detected": (0.10, 60),
+            "files_organised": (0.11, 65),
+            "failed_operations": (0.09, 60),
+            "status": (0.13, 110)
+        }
+        for column in columns:
+            self.activity_tree.heading(column, text=headings[column])
+            self.activity_tree.column(
+                column,
+                width=widths[column],
+                minwidth=self._activity_column_weights[column][1],
+                stretch=True,
+                anchor="w" if column in ("occurred_at", "folder_path") else "center"
+            )
+
+        vertical_scrollbar = ttk.Scrollbar(
+            table_frame,
+            orient="vertical",
+            command=self.activity_tree.yview
+        )
+        horizontal_scrollbar = ttk.Scrollbar(
+            table_frame,
+            orient="horizontal",
+            command=self.activity_tree.xview
+        )
+        self.activity_tree.configure(
+            yscrollcommand=vertical_scrollbar.set,
+            xscrollcommand=horizontal_scrollbar.set
+        )
+        self.activity_tree.grid(row=0, column=0, sticky="nsew")
+        self.activity_tree.bind("<Configure>", self._resize_activity_columns, add="+")
+        vertical_scrollbar.grid(row=0, column=1, sticky="ns")
+        horizontal_scrollbar.grid(row=1, column=0, sticky="ew")
+        self.activity_empty_label = tk.Label(
+            table_frame,
+            text="No activity history yet.",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 11)
+        )
+        self.activity_empty_label.place(relx=0.5, rely=0.5, anchor="center")
+
+        # Keep selection feedback transient and scoped to Activity History.
+        self.activity_tree.bind(
+            "<ButtonRelease-1>", self._clear_activity_selection, add="+"
+        )
+        self.activity_page.bind(
+            "<Button-1>", self._clear_activity_selection, add="+"
+        )
+        table_frame.bind(
+            "<Button-1>", self._clear_activity_selection, add="+"
+        )
+
+    def _resize_activity_columns(self, event=None):
+        if not hasattr(self, "activity_tree"):
+            return
+        available_width = event.width if event is not None else self.activity_tree.winfo_width()
+        available_width = max(1, available_width - 2)
+        minimum_total = sum(minimum for _weight, minimum in self._activity_column_weights.values())
+        distributable = max(0, available_width - minimum_total)
+        total_weight = sum(weight for weight, _minimum in self._activity_column_weights.values())
+        for column, (weight, minimum) in self._activity_column_weights.items():
+            width = minimum + int(distributable * weight / total_weight)
+            self.activity_tree.column(column, width=width, minwidth=minimum, stretch=True)
+
+    def _clear_activity_selection(self, _event=None):
+        selection = self.activity_tree.selection()
+        if selection:
+            self.activity_tree.selection_remove(*selection)
+
 
     def _show_content_page(self, page):
         if self.current_page is page:
@@ -352,6 +526,185 @@ class FileOrganiserApp:
 
     def show_dashboard_page(self):
         self._show_content_page(self.dashboard_page)
+
+    def show_activity_page(self):
+        self._refresh_activity_history()
+        self._show_content_page(self.activity_page)
+
+
+    def _refresh_activity_history(self):
+        try:
+            records = self.activity_history.get_recent_operations()
+        except Exception as error:
+            messagebox.showerror(
+                "Activity History Error",
+                f"Could not load activity history:\n{error}"
+            )
+            return
+
+        for row_id in self.activity_tree.get_children():
+            self.activity_tree.delete(row_id)
+        if records:
+            self.activity_empty_label.place_forget()
+        else:
+            self.activity_empty_label.place(relx=0.5, rely=0.5, anchor="center")
+
+        status_labels = {
+            "running": "Running",
+            "completed": "Completed",
+            "completed_with_errors": "Completed with Errors",
+            "interrupted": "Interrupted",
+            "failed": "Failed"
+        }
+        for record in records:
+            try:
+                occurred_at = datetime.fromisoformat(
+                    record["occurred_at"]
+                ).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+            except (TypeError, ValueError):
+                occurred_at = record["occurred_at"]
+
+            display_status = status_labels.get(
+                record["status"],
+                record["status"].replace("_", " ").title()
+            )
+
+            self.activity_tree.insert(
+                "",
+                "end",
+                values=(
+                    occurred_at,
+                    record["folder_path"],
+                    record["files_detected"],
+                    record["files_organised"],
+                    record["failed_operations"],
+                    display_status
+                )
+            )
+
+    def clear_activity_history(self):
+        if self.organising:
+            messagebox.showwarning(
+                "Organisation in Progress",
+                "Activity History cannot be cleared while file organisation is running."
+            )
+            return
+        if not self._confirm_clear_activity():
+            return
+
+        try:
+            self.activity_history.clear_operations()
+        except Exception as error:
+            messagebox.showerror(
+                "Activity History Error",
+                f"Could not clear Activity History:\n{error}"
+            )
+            return
+
+        self._refresh_activity_history()
+
+    def _confirm_clear_activity(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Clear Activity History")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        dialog.configure(bg=self.theme_manager.color("page"))
+
+        content = tk.Frame(dialog, bg=self.theme_manager.color("page"), padx=22, pady=18)
+        content.pack(fill="both", expand=True)
+        heading = tk.Label(
+            content,
+            text="Clear all Activity History?",
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 14, "bold")
+        )
+        heading.pack(anchor="w")
+        message = tk.Label(
+            content,
+            text="All Activity History records will be permanently deleted. This cannot be undone.",
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 10),
+            wraplength=390,
+            justify="left"
+        )
+        message.pack(anchor="w", pady=(8, 18))
+
+        result = {"confirmed": False}
+        actions = tk.Frame(content, bg=self.theme_manager.color("page"))
+        actions.pack(fill="x")
+
+        def close_dialog(confirmed=False):
+            result["confirmed"] = confirmed
+            if dialog.winfo_exists():
+                dialog.grab_release()
+                dialog.destroy()
+
+        cancel_button = tk.Button(
+            actions,
+            text="Cancel",
+            command=close_dialog,
+            bg=self.theme_manager.color("control"),
+            fg=self.theme_manager.color("text"),
+            activebackground=self.theme_manager.color("control_hover"),
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            padx=14,
+            pady=6,
+            cursor="hand2"
+        )
+        cancel_button.pack(side="right")
+        clear_button = tk.Button(
+            actions,
+            text="Clear History",
+            command=lambda: close_dialog(True),
+            bg=self.theme_manager.color("danger"),
+            fg=self.theme_manager.color("on_accent"),
+            activebackground=self.theme_manager.color("danger_hover"),
+            activeforeground=self.theme_manager.color("on_accent"),
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            padx=14,
+            pady=6,
+            cursor="hand2"
+        )
+        clear_button.pack(side="right", padx=(0, 8))
+        dialog.protocol("WM_DELETE_WINDOW", close_dialog)
+        dialog.bind("<Escape>", lambda _event: close_dialog())
+
+        dialog.update_idletasks()
+        root_x = self.root.winfo_rootx()
+        root_y = self.root.winfo_rooty()
+        x = root_x + (self.root.winfo_width() - dialog.winfo_reqwidth()) // 2
+        y = root_y + (self.root.winfo_height() - dialog.winfo_reqheight()) // 2
+        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        dialog.grab_set()
+        dialog.focus_force()
+        cancel_button.focus_set()
+        self.root.wait_window(dialog)
+        return result["confirmed"]
+
+    def _record_activity(
+        self, files_detected, files_organised, failed_operations, status
+    ):
+        try:
+            self.activity_history.record_operation(
+                self._operation_folder_path,
+                self._operation_started_at,
+                files_detected,
+                files_organised,
+                failed_operations,
+                status
+            )
+        except Exception as error:
+            messagebox.showerror(
+                "Activity History Error",
+                f"The operation finished, but its history could not be saved:\n{error}"
+            )
+            return
+        if self.current_page is self.activity_page:
+            self._refresh_activity_history()
 
 
     def _configure_progressbar_style(self):
@@ -992,6 +1345,8 @@ class FileOrganiserApp:
             )
             return
 
+        self._operation_folder_path = folder_path
+        self._operation_started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.organising = True
         self._organising_total = 0
         self.files_detected = 0
@@ -1027,6 +1382,8 @@ class FileOrganiserApp:
         self.browse_button.config(state=state)
         self.preview_button.config(state=state)
         self.organise_button.config(state=state)
+        if hasattr(self, "clear_activity_button"):
+            self.clear_activity_button.config(state=state)
 
     def _organise_in_background(self, folder_path, result_queue):
         def report_progress(processed_count, total_files):
@@ -1111,12 +1468,19 @@ class FileOrganiserApp:
 
     def _finish_organising(self, organised_count, errors):
         self._stop_organising_progress()
+        actual_failures = len(errors) if self._organising_total else 0
         self.files_organised = organised_count
         self.files_organised_label.config(text=self.files_organised)
 
         if self._organising_total == 0 and errors:
             self._restore_organising_controls()
             self.progress_count_label.config(text="Could not scan folder")
+            self._record_activity(
+                0,
+                0,
+                actual_failures,
+                "failed"
+            )
             messagebox.showerror(
                 "Folder access error",
                 "The selected folder could not be scanned:\n\n" + "\n".join(errors[:5])
@@ -1135,6 +1499,13 @@ class FileOrganiserApp:
             )
 
         self._restore_organising_controls()
+        status = "completed_with_errors" if errors else "completed"
+        self._record_activity(
+            self._organising_total,
+            organised_count,
+            actual_failures,
+            status
+        )
         message = f"Successfully organised {organised_count} file(s)."
         if errors:
             message += "\n\nSome files could not be moved:\n"
@@ -1149,6 +1520,7 @@ class FileOrganiserApp:
         self._stop_organising_progress()
         self._restore_organising_controls()
         self.progress_count_label.config(text="Organisation failed")
+        self._record_activity(self._organising_total, 0, 0, "failed")
         messagebox.showerror("Organisation Error", error_message)
 
     def _stop_organising_progress(self):
