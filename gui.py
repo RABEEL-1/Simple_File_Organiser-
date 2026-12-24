@@ -1,8 +1,10 @@
 
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
+import os
 from theme_manager import ThemeManager
 from organiser import (
+    organise_files,
     scan_files
 )
 
@@ -26,6 +28,9 @@ class FileOrganiserApp:
         self.preview_window = None
         self.preview_tree = None
         self._preview_bindings = {}
+        self.organising = False
+        self._confirmation_pending = False
+        self._confirmation_dialog = None
 
         self.create_sidebar()
         self.create_main_content()
@@ -276,6 +281,21 @@ class FileOrganiserApp:
             cursor="hand2"
         )
         self.preview_button.grid(row=1, column=0, sticky="ew", padx=(0, 5), pady=4)
+        self.organise_button = tk.Button(
+            folder_actions,
+            text="Organise Files",
+            command=self.run_organising,
+            bg=self.theme_manager.color("success"),
+            fg=self.theme_manager.color("on_accent"),
+            activebackground=self.theme_manager.color("success_hover"),
+            activeforeground=self.theme_manager.color("on_accent"),
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            padx=12,
+            pady=6,
+            cursor="hand2"
+        )
+        self.organise_button.grid(row=1, column=1, sticky="ew", padx=(5, 0), pady=4)
 
 
     def _show_content_page(self, page):
@@ -341,6 +361,8 @@ class FileOrganiserApp:
     # ==========================
 
     def browse_folder(self):
+        if self.organising:
+            return
         folder = filedialog.askdirectory(
             title="Select a folder to organise"
         )
@@ -371,6 +393,8 @@ class FileOrganiserApp:
             self.preview_window.focus_force()
             return
 
+        if self.organising:
+            return
 
         if not self.selected_folder:
             messagebox.showwarning(
@@ -560,3 +584,271 @@ class FileOrganiserApp:
         focused_widget = self.root.focus_get()
         if focused_widget is None or focused_widget.winfo_toplevel() != preview_window:
             self._close_preview_window()
+
+    def _show_organise_confirmation_dialog(self, folder_path, files_detected):
+        existing_dialog = self._confirmation_dialog
+        if existing_dialog is not None and existing_dialog.winfo_exists():
+            existing_dialog.lift()
+            existing_dialog.focus_force()
+            return False
+
+        result = {"confirmed": False, "invalid_folder": False}
+        dialog = tk.Toplevel(self.root)
+        self._confirmation_dialog = dialog
+        dialog.title("Confirm File Organisation")
+        dialog.configure(bg=self.theme_manager.color("page"))
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+
+        def close_dialog(confirmed=False):
+            if not dialog.winfo_exists():
+                return
+            if confirmed and (
+                folder_path != self.selected_folder or not os.path.isdir(folder_path)
+            ):
+                result["invalid_folder"] = True
+                confirmed = False
+            result["confirmed"] = confirmed
+            try:
+                dialog.grab_release()
+            except tk.TclError:
+                pass
+            dialog.destroy()
+
+        dialog.protocol("WM_DELETE_WINDOW", lambda: close_dialog(False))
+        dialog.bind("<Escape>", lambda _event: close_dialog(False))
+        dialog.bind("<Return>", lambda _event: close_dialog(True))
+
+        border = tk.Frame(
+            dialog,
+            bg=self.theme_manager.color("border"),
+            padx=1,
+            pady=1
+        )
+        border.pack(fill="both", expand=True, padx=16, pady=16)
+        card = tk.Frame(
+            border,
+            bg=self.theme_manager.color("surface"),
+            padx=24,
+            pady=22
+        )
+        card.pack(fill="both", expand=True)
+
+        header = tk.Frame(card, bg=self.theme_manager.color("surface"))
+        header.pack(fill="x")
+        icon_badge = tk.Frame(
+            header,
+            bg=self.theme_manager.color("accent_soft"),
+            width=48,
+            height=48
+        )
+        icon_badge.pack(side="left", padx=(0, 14))
+        icon_badge.pack_propagate(False)
+        tk.Label(
+            icon_badge,
+            text="📁",
+            bg=self.theme_manager.color("accent_soft"),
+            fg=self.theme_manager.color("accent"),
+            font=("Segoe UI Emoji", 21)
+        ).pack(expand=True)
+        header_text = tk.Frame(header, bg=self.theme_manager.color("surface"))
+        header_text.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            header_text,
+            text="Ready to organise files?",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 17, "bold"),
+            anchor="w"
+        ).pack(anchor="w")
+        tk.Label(
+            header_text,
+            text="Please review the details before continuing.",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9),
+            anchor="w"
+        ).pack(anchor="w", pady=(4, 0))
+
+        details = tk.Frame(
+            card,
+            bg=self.theme_manager.color("page"),
+            padx=14,
+            pady=12,
+            highlightthickness=1,
+            highlightbackground=self.theme_manager.color("border")
+        )
+        details.pack(fill="x", pady=(20, 14))
+        folder_name = os.path.basename(os.path.normpath(folder_path)) or folder_path
+        tk.Label(
+            details,
+            text=folder_name,
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 11, "bold"),
+            anchor="w"
+        ).pack(anchor="w")
+        tk.Label(
+            details,
+            text=folder_path,
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9),
+            anchor="w",
+            justify="left",
+            wraplength=470
+        ).pack(anchor="w", fill="x", pady=(3, 10))
+        stats = tk.Frame(details, bg=self.theme_manager.color("page"))
+        stats.pack(fill="x")
+        tk.Label(
+            stats,
+            text="Files detected",
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9)
+        ).pack(side="left")
+        tk.Label(
+            stats,
+            text=str(files_detected),
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 11, "bold")
+        ).pack(side="right")
+
+        explanation = tk.Label(
+            card,
+            text="Files will be moved into their respective category folders.",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9),
+            justify="left",
+            wraplength=500
+        )
+        explanation.pack(anchor="w", fill="x", pady=(0, 18))
+
+        actions = tk.Frame(card, bg=self.theme_manager.color("surface"))
+        actions.pack(fill="x")
+        cancel_button = tk.Button(
+            actions,
+            text="Cancel",
+            command=lambda: close_dialog(False),
+            bg=self.theme_manager.color("control"),
+            fg=self.theme_manager.color("text"),
+            activebackground=self.theme_manager.color("control_hover"),
+            activeforeground=self.theme_manager.color("text"),
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            bd=0,
+            padx=18,
+            pady=9,
+            cursor="hand2"
+        )
+        cancel_button.pack(side="right", padx=(10, 0))
+        organise_button = tk.Button(
+            actions,
+            text="Organise Files",
+            command=lambda: close_dialog(True),
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            bd=0,
+            padx=18,
+            pady=9,
+            cursor="hand2"
+        )
+        organise_button.pack(side="right")
+        organise_button.configure(
+            bg=self.theme_manager.color("success"),
+            fg=self.theme_manager.color("on_accent")
+        )
+
+        dialog.update_idletasks()
+        width = min(max(500, dialog.winfo_reqwidth()), max(500, self.root.winfo_screenwidth() - 40))
+        height = min(max(420, dialog.winfo_reqheight()), max(420, self.root.winfo_screenheight() - 80))
+        root_x = self.root.winfo_rootx()
+        root_y = self.root.winfo_rooty()
+        x = root_x + (self.root.winfo_width() - width) // 2
+        y = root_y + (self.root.winfo_height() - height) // 2
+        x = max(0, min(x, self.root.winfo_screenwidth() - width))
+        y = max(0, min(y, self.root.winfo_screenheight() - height))
+        dialog.geometry(f"{width}x{height}+{x}+{y}")
+        dialog.lift()
+        dialog.grab_set()
+        organise_button.focus_set()
+        self.root.wait_window(dialog)
+        self._confirmation_dialog = None
+        if result["invalid_folder"]:
+            messagebox.showerror(
+                "Folder Unavailable",
+                f"The selected folder is no longer available:\n{folder_path}"
+            )
+        return result["confirmed"]
+
+    def run_organising(self):
+        if (self.organising or self._confirmation_pending
+                or (self._confirmation_dialog is not None
+                    and self._confirmation_dialog.winfo_exists())):
+            return
+
+        if not self.selected_folder:
+            messagebox.showwarning(
+                "No folder selected",
+                "Please select a folder first."
+            )
+            return
+        if not os.path.isdir(self.selected_folder):
+            messagebox.showerror(
+                "Folder Unavailable",
+                f"The selected folder is no longer available:\n{self.selected_folder}"
+            )
+            return
+
+        folder_path = self.selected_folder
+        try:
+            files_detected = len(scan_files(folder_path))
+        except OSError as error:
+            messagebox.showerror("Scanning error", f"Could not scan the selected folder:\n{error}")
+            return
+        self.files_detected = files_detected
+        self.files_detected_label.config(text=self.files_detected)
+
+        self._confirmation_pending = True
+        confirmed = self._show_organise_confirmation_dialog(folder_path, files_detected)
+        self._confirmation_pending = False
+        if confirmed:
+            self._begin_organising(folder_path)
+
+    def _begin_organising(self, folder_path):
+        if self.organising or folder_path != self.selected_folder:
+            return
+        if not os.path.isdir(folder_path):
+            messagebox.showerror(
+                "Folder Unavailable",
+                f"The selected folder is no longer available:\n{folder_path}"
+            )
+            return
+
+        self.organising = True
+        self.files_organised = 0
+        self.files_organised_label.config(text=self.files_organised)
+        try:
+            organised_count, errors = organise_files(folder_path)
+        except Exception as error:
+            self.organising = False
+            messagebox.showerror("Organisation Error", str(error))
+            return
+        self._finish_organising(organised_count, errors)
+
+
+    def _finish_organising(self, organised_count, errors):
+        self.organising = False
+        self.files_organised = organised_count
+        self.files_organised_label.config(text=self.files_organised)
+
+        message = f"Successfully organised {organised_count} file(s)."
+        if errors:
+            message += "\n\nSome files could not be moved:\n"
+            message += "\n".join(errors[:5])
+            if len(errors) > 5:
+                message += f"\n...and {len(errors) - 5} more error(s)."
+
+        messagebox.showinfo("Organisation Complete", message)
