@@ -5,9 +5,12 @@ from datetime import datetime, timezone
 import os
 import queue
 import threading
+import time
 from activity_history import ActivityHistory
 from theme_manager import ThemeManager
 from organiser import (
+    OrganisationInterruptedError,
+    OperationProgress,
     organise_files,
     scan_files
 )
@@ -45,6 +48,11 @@ class FileOrganiserApp:
         self._scan_folder_path = None
         self._operation_folder_path = ""
         self._operation_started_at = None
+        self._operation_history_id = None
+        self._operation_progress = None
+        self._last_history_snapshot = None
+        self._last_history_write = 0.0
+        self._history_write_interval = 0.5
         self._history_error_reported = False
         self.activity_history = (
             activity_history if activity_history is not None else ActivityHistory()
@@ -686,26 +694,59 @@ class FileOrganiserApp:
         return result["confirmed"]
 
     def _record_activity(
-        self, files_detected, files_organised, failed_operations, status
+        self,
+        files_detected,
+        files_organised,
+        failed_operations,
+        status,
+        processed_count=None
     ):
+        if self._operation_history_id is None:
+            return
+        if processed_count is None and self._operation_progress is not None:
+            processed_count = self._operation_progress.snapshot()["processed_count"]
+        if processed_count is None:
+            processed_count = 0
         try:
-            self.activity_history.record_operation(
-                self._operation_folder_path,
-                self._operation_started_at,
-                files_detected,
-                files_organised,
-                failed_operations,
-                status
+            self.activity_history.update_operation(
+                operation_id=self._operation_history_id,
+                files_detected=files_detected,
+                processed_count=processed_count,
+                files_organised=files_organised,
+                failed_operations=failed_operations,
+                status=status
             )
         except Exception as error:
-            messagebox.showerror(
-                "Activity History Error",
-                f"The operation finished, but its history could not be saved:\n{error}"
-            )
+            if not self._history_error_reported:
+                self._history_error_reported = True
+                messagebox.showerror("Activity History Error",
+                    f"The operation finished, but its history could not be saved:\n{error}")
             return
+
+        if status != "running":
+            self._operation_history_id = None
+            self._last_history_snapshot = None
         if self.current_page is self.activity_page:
             self._refresh_activity_history()
 
+    def _persist_progress_snapshot(self, force=False, status="running"):
+        if self._operation_history_id is None or self._operation_progress is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._last_history_write < self._history_write_interval:
+            return
+        snapshot = self._operation_progress.snapshot()
+        values = (
+            snapshot["files_detected"], snapshot["organised_count"],
+            snapshot["failed_operations"], snapshot["processed_count"]
+        )
+        if not force and values == self._last_history_snapshot:
+            return
+        self._record_activity(
+            values[0], values[1], values[2], status, processed_count=values[3]
+        )
+        self._last_history_write = now
+        self._last_history_snapshot = values
 
     def _configure_progressbar_style(self):
         style = ttk.Style(self.root)
@@ -1347,6 +1388,20 @@ class FileOrganiserApp:
 
         self._operation_folder_path = folder_path
         self._operation_started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        try:
+            self._operation_history_id = self.activity_history.start_operation(
+                folder_path, self._operation_started_at
+            )
+        except Exception as error:
+            messagebox.showerror(
+                "Activity History Error",
+                f"Could not start the operation because its history could not be saved:\n{error}"
+            )
+            return
+        self._operation_progress = OperationProgress()
+        self._last_history_snapshot = (0, 0, 0, 0)
+        self._last_history_write = time.monotonic()
+        self._history_error_reported = False
         self.organising = True
         self._organising_total = 0
         self.files_detected = 0
@@ -1363,7 +1418,7 @@ class FileOrganiserApp:
         self._organising_queue = queue.Queue()
         self._organising_thread = threading.Thread(
             target=self._organise_in_background,
-            args=(folder_path, self._organising_queue),
+            args=(folder_path, self._organising_queue, self._operation_progress),
             daemon=True
         )
 
@@ -1385,7 +1440,7 @@ class FileOrganiserApp:
         if hasattr(self, "clear_activity_button"):
             self.clear_activity_button.config(state=state)
 
-    def _organise_in_background(self, folder_path, result_queue):
+    def _organise_in_background(self, folder_path, result_queue, progress_state=None):
         def report_progress(processed_count, total_files):
             result_queue.put(("progress", processed_count, total_files))
 
@@ -1401,11 +1456,30 @@ class FileOrganiserApp:
             organised_count, errors = organise_files(
                 folder_path,
                 progress_callback=report_progress,
-                delay_seconds=delay_seconds
+                delay_seconds=delay_seconds,
+                progress_state=progress_state
             )
             result_queue.put(("complete", organised_count, errors))
+        except OrganisationInterruptedError as error:
+            result_queue.put((
+                "interrupted",
+                error.organised_count,
+                error.errors,
+                error.files_detected,
+                error.processed_count,
+                error.failed_operations,
+                str(error)
+            ))
         except Exception as error:
-            result_queue.put(("error", str(error)))
+            result_queue.put((
+                "interrupted",
+                getattr(error, "organised_count", 0),
+                getattr(error, "errors", [str(error)]),
+                getattr(error, "files_detected", 0),
+                getattr(error, "processed_count", 0),
+                getattr(error, "failed_operations", 0),
+                f"{type(error).__name__}: {error}"
+            ))
 
     def _poll_organising_queue(self):
         if not self.organising or self._organising_queue is None:
@@ -1428,15 +1502,24 @@ class FileOrganiserApp:
         if latest_progress is not None:
             self._update_organising_progress(*latest_progress)
 
+        self._persist_progress_snapshot()
+
         if terminal_event is not None:
             if terminal_event[0] == "complete":
                 self._finish_organising(*terminal_event[1:])
             else:
-                self._finish_organising_error(*terminal_event[1:])
+                self._finish_organising_interrupted(*terminal_event[1:])
             return
 
         if self._organising_thread is not None and not self._organising_thread.is_alive():
-            self._finish_organising_error(
+            snapshot = (self._operation_progress.snapshot()
+                        if self._operation_progress is not None else {})
+            self._finish_organising_interrupted(
+                snapshot.get("organised_count", 0),
+                ["The background operation stopped before returning a result."],
+                snapshot.get("files_detected", 0),
+                snapshot.get("processed_count", 0),
+                snapshot.get("failed_operations", 0),
                 "The background operation stopped before returning a result."
             )
             return
@@ -1468,7 +1551,8 @@ class FileOrganiserApp:
 
     def _finish_organising(self, organised_count, errors):
         self._stop_organising_progress()
-        actual_failures = len(errors) if self._organising_total else 0
+        snapshot = self._operation_progress.snapshot() if self._operation_progress else {}
+        actual_failures = snapshot.get("failed_operations", 0)
         self.files_organised = organised_count
         self.files_organised_label.config(text=self.files_organised)
 
@@ -1515,12 +1599,57 @@ class FileOrganiserApp:
 
         messagebox.showinfo("Organisation Complete", message)
 
+    def _finish_organising_interrupted(
+        self,
+        organised_count,
+        errors,
+        files_detected,
+        processed_count,
+        failed_operations,
+        error_message
+    ):
+        self._stop_organising_progress()
+        self._organising_total = files_detected
+        self.files_detected = files_detected
+        self.files_organised = organised_count
+        self.files_detected_label.config(text=files_detected)
+        self.files_organised_label.config(text=organised_count)
+
+        progress_maximum = max(files_detected, 1)
+        processed_count = min(max(processed_count, 0), progress_maximum)
+        self.progress_bar.configure(
+            mode="determinate",
+            maximum=progress_maximum,
+            value=processed_count
+        )
+        percentage = int(processed_count * 100 / files_detected) if files_detected else 0
+        self.progress_percent_label.config(text=f"{percentage}%")
+        self.progress_count_label.config(
+            text=f"Processed {processed_count} of {files_detected} files"
+        )
+
+        status = "interrupted" if organised_count else "failed"
+        self._restore_organising_controls()
+        self._persist_progress_snapshot(force=True, status=status)
+        message = (
+            f"Organisation was interrupted. Successfully organised "
+            f"{organised_count} file(s); {failed_operations} operation(s) failed."
+        )
+        if error_message:
+            message += f"\n\n{error_message}"
+        if errors:
+            message += "\n\nErrors:\n" + "\n".join(errors[:5])
+            if len(errors) > 5:
+                message += f"\n...and {len(errors) - 5} more error(s)."
+        messagebox.showerror("Organisation Interrupted", message)
 
     def _finish_organising_error(self, error_message):
         self._stop_organising_progress()
         self._restore_organising_controls()
         self.progress_count_label.config(text="Organisation failed")
-        self._record_activity(self._organising_total, 0, 0, "failed")
+        snapshot = self._operation_progress.snapshot() if self._operation_progress else {}
+        status = "interrupted" if snapshot.get("organised_count", 0) else "failed"
+        self._persist_progress_snapshot(force=True, status=status)
         messagebox.showerror("Organisation Error", error_message)
 
     def _stop_organising_progress(self):
