@@ -1,6 +1,7 @@
 
 import os
 import shutil
+import threading
 import time
 
 FILE_CATEGORIES = {
@@ -12,6 +13,39 @@ FILE_CATEGORIES = {
     "Executables & Installers": [".exe", ".msi"],
     "Other": []
 }
+
+
+class OperationProgress:
+    """Thread-safe cumulative counts for one organisation operation."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._files_detected = 0
+        self._processed_count = 0
+        self._organised_count = 0
+        self._failed_operations = 0
+
+    def set_detected(self, count):
+        with self._lock:
+            self._files_detected = max(0, int(count))
+
+    def record_attempt(self, succeeded):
+        with self._lock:
+            self._processed_count += 1
+            if succeeded:
+                self._organised_count += 1
+            else:
+                self._failed_operations += 1
+
+    def snapshot(self):
+        with self._lock:
+            return {
+                "files_detected": self._files_detected,
+                "processed_count": self._processed_count,
+                "organised_count": self._organised_count,
+                "failed_operations": self._failed_operations,
+            }
+
 
 def get_file_category(filename):
     extension = os.path.splitext(filename)[1].lower()
@@ -36,9 +70,31 @@ def scan_files(folder_path):
 
     return files
 
-def organise_files(folder_path, progress_callback=None, delay_seconds=0.0):
+
+class OrganisationInterruptedError(Exception):
+    def __init__(
+        self,
+        message,
+        organised_count,
+        errors,
+        files_detected,
+        processed_count,
+        failed_operations
+    ):
+        super().__init__(message)
+        self.organised_count = organised_count
+        self.errors = list(errors)
+        self.files_detected = files_detected
+        self.processed_count = processed_count
+        self.failed_operations = failed_operations
+
+
+def organise_files(
+    folder_path, progress_callback=None, delay_seconds=0.0, progress_state=None
+):
     organised_count = 0
     errors = []
+    failed_operations = 0
     processed_count = 0
 
     try:
@@ -47,12 +103,45 @@ def organise_files(folder_path, progress_callback=None, delay_seconds=0.0):
     except OSError as error:
         errors.append(str(error))
         if progress_callback is not None:
-            progress_callback(0, 0)
+            try:
+                progress_callback(0, 0)
+            except Exception as progress_error:
+                raise OrganisationInterruptedError(
+                    f"Progress reporting failed: {progress_error}",
+                    organised_count,
+                    errors,
+                    0,
+                    processed_count,
+                    0
+                ) from progress_error
         return organised_count, errors
+    except Exception as error:
+        errors.append(str(error))
+        raise OrganisationInterruptedError(
+            f"Unexpected error while scanning the folder: {error}",
+            organised_count,
+            errors,
+            0,
+            processed_count,
+            0
+        ) from error
 
     total_files = len(files)
+    if progress_state is not None:
+        progress_state.set_detected(total_files)
     if progress_callback is not None:
-        progress_callback(processed_count, total_files)
+        try:
+            progress_callback(processed_count, total_files)
+        except Exception as error:
+            errors.append(f"Progress reporting failed: {error}")
+            raise OrganisationInterruptedError(
+                str(error),
+                organised_count,
+                errors,
+                total_files,
+                processed_count,
+                0
+            ) from error
 
     for filename, _extension, category, source_path in files:
         try:
@@ -80,14 +169,49 @@ def organise_files(folder_path, progress_callback=None, delay_seconds=0.0):
 
             shutil.move(source_path, destination)
             organised_count += 1
+            if progress_state is not None:
+                progress_state.record_attempt(True)
 
         except OSError as error:
             errors.append(f"{filename}: {error}")
+            failed_operations += 1
+            if progress_state is not None:
+                progress_state.record_attempt(False)
+        except Exception as error:
+            processed_count += 1
+            errors.append(f"{filename}: {error}")
+            failed_operations += 1
+            if progress_state is not None:
+                progress_state.record_attempt(False)
+            if progress_callback is not None:
+                try:
+                    progress_callback(processed_count, total_files)
+                except Exception:
+                    pass
+            raise OrganisationInterruptedError(
+                f"Unexpected error while processing {filename}: {error}",
+                organised_count,
+                errors,
+                total_files,
+                processed_count,
+                failed_operations
+            ) from error
 
         processed_count += 1
-        if progress_callback is not None:
-            progress_callback(processed_count, total_files)
-        if delay_seconds:
-            time.sleep(delay_seconds)
+        try:
+            if progress_callback is not None:
+                progress_callback(processed_count, total_files)
+            if delay_seconds:
+                time.sleep(delay_seconds)
+        except Exception as error:
+            errors.append(f"Operation interrupted: {error}")
+            raise OrganisationInterruptedError(
+                str(error),
+                organised_count,
+                errors,
+                total_files,
+                processed_count,
+                failed_operations
+            ) from error
 
     return organised_count, errors
