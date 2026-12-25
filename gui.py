@@ -7,6 +7,7 @@ import queue
 import threading
 import time
 from activity_history import ActivityHistory
+from saved_folders import SavedFolders
 from theme_manager import ThemeManager
 from organiser import (
     OrganisationInterruptedError,
@@ -57,6 +58,9 @@ class FileOrganiserApp:
         self.activity_history = (
             activity_history if activity_history is not None else ActivityHistory()
         )
+        self.saved_folders = (
+            saved_folders if saved_folders is not None else SavedFolders()
+        )
 
         self.create_sidebar()
         self.create_main_content()
@@ -88,9 +92,10 @@ class FileOrganiserApp:
         app_name.pack(pady=30)
 
         # Navigation buttons
-        buttons = ["Dashboard", "Activity"]
+        buttons = ["Dashboard", "My Folders", "Activity"]
         page_commands = {
             "Dashboard": self.show_dashboard_page,
+            "My Folders": self.show_my_folders_page,
             "Activity": self.show_activity_page,
         }
         self.navigation_buttons = {}
@@ -295,6 +300,20 @@ class FileOrganiserApp:
         )
 
         self.browse_button.grid(row=0, column=0, sticky="ew", padx=(0, 5), pady=4)
+        self.save_folder_button = tk.Button(
+            folder_actions,
+            text="Save Current Folder",
+            command=self.save_current_folder,
+            bg=self.theme_manager.color("control"),
+            fg=self.theme_manager.color("text"),
+            activebackground=self.theme_manager.color("control_hover"),
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            padx=12,
+            pady=6,
+            cursor="hand2"
+        )
+        self.save_folder_button.grid(row=0, column=1, sticky="ew", padx=(5, 0), pady=4)
         self.preview_button = tk.Button(
             folder_actions,
             text="Preview Files",
@@ -358,6 +377,7 @@ class FileOrganiserApp:
         self.progress_percent_label.pack(side="right")
 
         self._create_activity_page()
+        self._create_my_folders_page()
 
 
     def _create_activity_page(self):
@@ -522,6 +542,245 @@ class FileOrganiserApp:
         if selection:
             self.activity_tree.selection_remove(*selection)
 
+    def _create_my_folders_page(self):
+        self.my_folders_page = tk.Frame(self.main_content, bg=self.theme_manager.color("page"))
+
+        heading = tk.Label(
+            self.my_folders_page,
+            text="My Folders",
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 24, "bold")
+        )
+        heading.pack(anchor="w", padx=30, pady=(18, 4))
+
+        toolbar = tk.Frame(self.my_folders_page, bg=self.theme_manager.color("page"))
+        toolbar.pack(fill="x", padx=30, pady=(0, 12))
+        description = tk.Label(
+            toolbar,
+            text="Your saved folders, ready to organise again.",
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 10)
+        )
+        description.pack(side="left")
+        refresh_button = tk.Button(
+            toolbar,
+            text="Refresh",
+            command=self._refresh_saved_folders,
+            bg=self.theme_manager.color("control"),
+            fg=self.theme_manager.color("text"),
+            activebackground=self.theme_manager.color("control_hover"),
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            padx=14,
+            pady=6,
+            cursor="hand2"
+        )
+        refresh_button.pack(side="right")
+
+        list_frame = tk.Frame(self.my_folders_page, bg=self.theme_manager.color("surface"))
+        list_frame.pack(fill="both", expand=True, padx=30, pady=(0, 24))
+        self.saved_folders_canvas = tk.Canvas(
+            list_frame,
+            bg=self.theme_manager.color("surface"),
+            highlightthickness=0
+        )
+        scrollbar = ttk.Scrollbar(
+            list_frame,
+            orient="vertical",
+            command=self.saved_folders_canvas.yview
+        )
+        self.saved_folders_canvas.configure(yscrollcommand=scrollbar.set)
+        self.saved_folders_canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        self.saved_folders_rows = tk.Frame(self.saved_folders_canvas, bg=self.theme_manager.color("surface"))
+        self._saved_folders_canvas_window = self.saved_folders_canvas.create_window(
+            (0, 0), window=self.saved_folders_rows, anchor="nw"
+        )
+        self.saved_folders_rows.bind(
+            "<Configure>",
+            self._update_saved_folders_scrollregion
+        )
+        self.saved_folders_canvas.bind(
+            "<Configure>",
+            self._resize_saved_folders_canvas
+        )
+        self.saved_folders_canvas.bind("<MouseWheel>", self._scroll_saved_folders)
+        self.saved_folders_canvas.bind("<Button-4>", self._scroll_saved_folders)
+        self.saved_folders_canvas.bind("<Button-5>", self._scroll_saved_folders)
+
+        self._refresh_saved_folders()
+
+    def _scroll_saved_folders(self, event):
+        if getattr(event, "num", None) == 4:
+            direction = -1
+        elif getattr(event, "num", None) == 5:
+            direction = 1
+        else:
+            direction = -1 if event.delta > 0 else 1
+        top, _bottom = self.saved_folders_canvas.yview()
+        if direction < 0 and top <= 0:
+            self.saved_folders_canvas.yview_moveto(0)
+            return "break"
+        self.saved_folders_canvas.yview_scroll(direction, "units")
+        return "break"
+
+    def _update_saved_folders_scrollregion(self, _event=None):
+        bounds = self.saved_folders_canvas.bbox("all")
+        canvas_width = max(1, self.saved_folders_canvas.winfo_width())
+        canvas_height = max(1, self.saved_folders_canvas.winfo_height())
+        if bounds is None:
+            width = canvas_width
+            height = canvas_height
+        else:
+            width = max(canvas_width, bounds[2])
+            height = max(canvas_height, bounds[3])
+        self.saved_folders_canvas.configure(
+            scrollregion=(0, 0, width, height)
+        )
+
+    def _resize_saved_folders_canvas(self, event):
+        self.saved_folders_canvas.itemconfigure(
+            self._saved_folders_canvas_window, width=event.width
+        )
+        self._update_saved_folders_scrollregion()
+
+
+    def _bind_saved_folders_scroll(self, widget):
+        widget.bind("<MouseWheel>", self._scroll_saved_folders, add="+")
+        widget.bind("<Button-4>", self._scroll_saved_folders, add="+")
+        widget.bind("<Button-5>", self._scroll_saved_folders, add="+")
+        for child in widget.winfo_children():
+            self._bind_saved_folders_scroll(child)
+
+    def show_my_folders_page(self):
+        self._refresh_saved_folders()
+        self._show_content_page(self.my_folders_page)
+
+
+    def _refresh_saved_folders(self):
+        try:
+            records = self.saved_folders.get_saved_folders()
+        except Exception as error:
+            messagebox.showerror(
+                "My Folders Error",
+                f"Could not load saved folders:\n{error}"
+            )
+            return
+
+        for child in self.saved_folders_rows.winfo_children():
+            child.destroy()
+
+        if not records:
+            empty_label = tk.Label(
+                self.saved_folders_rows,
+                text="No saved folders yet. Select a folder on the Dashboard and choose Save Current Folder.",
+                bg=self.theme_manager.color("surface"),
+                fg=self.theme_manager.color("muted"),
+                font=("Segoe UI", 11),
+                wraplength=700,
+                justify="left"
+            )
+            empty_label.pack(anchor="w", padx=22, pady=24)
+            self._bind_saved_folders_scroll(empty_label)
+            return
+
+        for record in records:
+            folder_path = record["folder_path"]
+            available = os.path.isdir(folder_path)
+            folder_name = os.path.basename(os.path.normpath(folder_path)) or folder_path
+
+            row = tk.Frame(
+                self.saved_folders_rows,
+                bg=self.theme_manager.color("surface"),
+                padx=14,
+                pady=8
+            )
+            row.pack(fill="x")
+            tk.Label(
+                row,
+                text=f"{folder_name} ({'Available' if available else 'Unavailable'})",
+                bg=self.theme_manager.color("surface"),
+                fg=self.theme_manager.color("text"),
+                font=("Segoe UI", 12, "bold")
+            ).pack(anchor="w")
+            tk.Label(
+                row,
+                text=folder_path,
+                bg=self.theme_manager.color("surface"),
+                fg=self.theme_manager.color("muted"),
+                font=("Segoe UI", 9)
+            ).pack(anchor="w")
+            tk.Button(
+                row,
+                text="Open Folder",
+                command=lambda path=folder_path: self.use_saved_folder(path),
+                state="normal" if available else "disabled"
+            ).pack(side="left", pady=(4, 0))
+            tk.Button(
+                row,
+                text="Remove",
+                command=lambda folder_id=record["id"]: self.remove_saved_folder(folder_id)
+            ).pack(side="left", padx=(6, 0), pady=(4, 0))
+            self._bind_saved_folders_scroll(row)
+
+    def save_current_folder(self):
+        if self.organising or self.scanning:
+            return
+        if not self.selected_folder:
+            messagebox.showwarning(
+                "No folder selected",
+                "Select a folder on the Dashboard before saving it."
+            )
+            return
+
+        try:
+            saved = self.saved_folders.save_folder(self.selected_folder)
+        except Exception as error:
+            messagebox.showerror(
+                "My Folders Error",
+                f"Could not save this folder:\n{error}"
+            )
+            return
+
+        self._refresh_saved_folders()
+        if saved:
+            messagebox.showinfo("Folder Saved", "The folder was added to My Folders.")
+        else:
+            messagebox.showinfo("Folder Already Saved", "This folder is already in My Folders.")
+
+    def use_saved_folder(self, folder_path):
+        if self.organising or self.scanning:
+            return
+        if not os.path.isdir(folder_path):
+            messagebox.showerror(
+                "Folder Unavailable",
+                f"This saved folder is no longer available:\n{folder_path}"
+            )
+            self._refresh_saved_folders()
+            return
+
+        self._show_content_page(self.dashboard_page)
+        self._select_folder(folder_path)
+
+    def remove_saved_folder(self, folder_id):
+        confirmed = messagebox.askyesno(
+            "Remove Saved Folder",
+            "Remove this folder from My Folders? The folder and its contents will not be deleted."
+        )
+        if not confirmed:
+            return
+        try:
+            removed = self.saved_folders.remove_folder(folder_id)
+        except Exception as error:
+            messagebox.showerror(
+                "My Folders Error",
+                f"Could not remove this saved folder:\n{error}"
+            )
+            return
+        if removed:
+            self._refresh_saved_folders()
 
     def _show_content_page(self, page):
         if self.current_page is page:
@@ -1435,6 +1694,7 @@ class FileOrganiserApp:
     def _set_organising_controls_enabled(self, enabled):
         state = "normal" if enabled else "disabled"
         self.browse_button.config(state=state)
+        self.save_folder_button.config(state=state)
         self.preview_button.config(state=state)
         self.organise_button.config(state=state)
         if hasattr(self, "clear_activity_button"):
