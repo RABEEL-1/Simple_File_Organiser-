@@ -11,6 +11,7 @@ from saved_folders import SavedFolders
 from app_settings import AppSettings
 from theme_manager import ThemeManager
 from organiser import (
+    FILE_CATEGORIES,
     OrganisationInterruptedError,
     OperationProgress,
     organise_files,
@@ -416,6 +417,7 @@ class FileOrganiserApp:
 
         self.settings_section_open = {
             "appearance": False,
+            "file_organisation": False,
         }
 
         appearance_section = tk.Frame(
@@ -562,6 +564,143 @@ class FileOrganiserApp:
         )
         self.accent_choice.bind("<<ComboboxSelected>>", self._apply_appearance_settings)
 
+        file_section = tk.Frame(
+            self.settings_page,
+            bg=self.theme_manager.color("surface"),
+            padx=18,
+            pady=12
+        )
+        file_section.pack(fill="x", padx=30, pady=(0, 12))
+        file_header = tk.Frame(
+            file_section,
+            bg=self.theme_manager.color("surface"),
+            cursor="hand2"
+        )
+        file_header.pack(fill="x")
+        file_text = tk.Frame(
+            file_header,
+            bg=self.theme_manager.color("surface"),
+            cursor="hand2"
+        )
+        file_text.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            file_text,
+            text="File Organisation",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 15, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            file_text,
+            text="View the supported categories and extensions. These definitions are read-only.",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9),
+            wraplength=700,
+            justify="left",
+            cursor="hand2"
+        ).pack(anchor="w", pady=(2, 0))
+        self.file_organisation_indicator = tk.Label(
+            file_header,
+            text=">",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 14, "bold"),
+            cursor="hand2"
+        )
+        self.file_organisation_indicator.pack(side="right", padx=(12, 4))
+
+        self.file_organisation_content = tk.Frame(
+            file_section,
+            bg=self.theme_manager.color("surface")
+        )
+        self.file_organisation_canvas = tk.Canvas(
+            self.file_organisation_content,
+            bg=self.theme_manager.color("surface"),
+            highlightthickness=0,
+            borderwidth=0
+        )
+        self.file_organisation_scrollbar = ttk.Scrollbar(
+            self.file_organisation_content,
+            orient="vertical",
+            command=self.file_organisation_canvas.yview
+        )
+        self.file_organisation_canvas.configure(
+            yscrollcommand=self.file_organisation_scrollbar.set
+        )
+        self.file_organisation_canvas.pack(side="left", fill="x", expand=True, pady=(10, 0))
+        self.file_organisation_scrollbar.pack(side="right", fill="y", pady=(10, 0))
+        self.file_organisation_rows = tk.Frame(
+            self.file_organisation_canvas,
+            bg=self.theme_manager.color("surface")
+        )
+        self._file_organisation_canvas_window = self.file_organisation_canvas.create_window(
+            (0, 0), window=self.file_organisation_rows, anchor="nw"
+        )
+        self.file_organisation_rows.bind(
+            "<Configure>", self._update_file_organisation_scrollregion, add="+"
+        )
+        self.file_organisation_canvas.bind(
+            "<Configure>", self._resize_file_organisation_canvas, add="+"
+        )
+
+        self.category_extension_labels = []
+        for index, (category_name, extensions) in enumerate(FILE_CATEGORIES.items()):
+            if index:
+                tk.Frame(
+                    self.file_organisation_rows,
+                    height=1,
+                    bg=self.theme_manager.color("border")
+                ).pack(fill="x", pady=6)
+
+            category_row = tk.Frame(
+                self.file_organisation_rows,
+                bg=self.theme_manager.color("surface")
+            )
+            category_row.pack(fill="x", pady=2)
+            category_row.columnconfigure(1, weight=1)
+            tk.Label(
+                category_row,
+                text=category_name,
+                bg=self.theme_manager.color("surface"),
+                fg=self.theme_manager.color("text"),
+                font=("Segoe UI", 10, "bold"),
+                anchor="w",
+                width=25
+            ).grid(row=0, column=0, sticky="nw", padx=(0, 16))
+            extension_text = (
+                "Fallback for unrecognised file types"
+                if category_name == "Other"
+                else ", ".join(extensions)
+            )
+            extension_label = tk.Label(
+                category_row,
+                text=extension_text,
+                bg=self.theme_manager.color("surface"),
+                fg=self.theme_manager.color("muted"),
+                font=("Segoe UI", 9),
+                anchor="w",
+                justify="left",
+                wraplength=760
+            )
+            extension_label.grid(row=0, column=1, sticky="ew")
+            self.category_extension_labels.append((category_row, extension_label))
+
+        self.file_organisation_canvas.bind("<MouseWheel>", self._scroll_file_organisation, add="+")
+        self.file_organisation_canvas.bind("<Button-4>", self._scroll_file_organisation, add="+")
+        self.file_organisation_canvas.bind("<Button-5>", self._scroll_file_organisation, add="+")
+        self._bind_file_organisation_scroll(self.file_organisation_rows)
+
+        def toggle_file_organisation(_event=None):
+            self._toggle_settings_section("file_organisation")
+
+        for widget in (file_header, file_text, self.file_organisation_indicator):
+            widget.bind("<Button-1>", toggle_file_organisation, add="+")
+        for widget in file_text.winfo_children():
+            widget.bind("<Button-1>", toggle_file_organisation, add="+")
+
+        self.settings_page.bind("<Configure>", self._resize_settings_category_area, add="+")
+
 
     def _toggle_settings_section(self, section):
         is_open = not self.settings_section_open[section]
@@ -572,7 +711,65 @@ class FileOrganiserApp:
             else:
                 self.appearance_content.pack_forget()
             self.appearance_indicator.configure(text="v" if is_open else ">")
+        else:
+            if is_open:
+                self.file_organisation_content.pack(fill="x", pady=(10, 0))
+                self.file_organisation_content.pack_propagate(False)
+            else:
+                self.file_organisation_content.pack_forget()
+            self.file_organisation_indicator.configure(text="v" if is_open else ">")
+        self._resize_settings_category_area()
 
+    def _resize_settings_category_area(self, _event=None):
+        if not self.settings_section_open.get("file_organisation"):
+            return
+        page_height = max(1, self.settings_page.winfo_height())
+        reserved_height = (
+            self.settings_page.winfo_children()[0].winfo_height()
+            + self.settings_page.winfo_children()[1].winfo_height()
+            + self.appearance_indicator.winfo_height()
+            + self.file_organisation_indicator.winfo_height()
+            + 110
+        )
+        if self.settings_section_open.get("appearance"):
+            reserved_height += self.appearance_content.winfo_reqheight()
+        available_height = max(90, page_height - reserved_height)
+        available_height = min(available_height, max(100, int(page_height * 0.45)))
+        canvas_height = min(220, available_height)
+        self.file_organisation_canvas.configure(height=canvas_height)
+        self.file_organisation_content.configure(height=canvas_height + 10)
+
+
+    def _resize_file_organisation_canvas(self, event):
+        self.file_organisation_canvas.itemconfigure(
+            self._file_organisation_canvas_window,
+            width=event.width
+        )
+        available_text_width = max(180, event.width - 250)
+        for _row, extension_label in self.category_extension_labels:
+            extension_label.configure(wraplength=available_text_width)
+
+    def _update_file_organisation_scrollregion(self, _event=None):
+        self.file_organisation_canvas.configure(
+            scrollregion=self.file_organisation_canvas.bbox("all")
+        )
+
+    def _scroll_file_organisation(self, event):
+        if getattr(event, "num", None) == 4:
+            direction = -1
+        elif getattr(event, "num", None) == 5:
+            direction = 1
+        else:
+            direction = -1 if event.delta > 0 else 1
+        self.file_organisation_canvas.yview_scroll(direction, "units")
+        return "break"
+
+    def _bind_file_organisation_scroll(self, widget):
+        widget.bind("<MouseWheel>", self._scroll_file_organisation, add="+")
+        widget.bind("<Button-4>", self._scroll_file_organisation, add="+")
+        widget.bind("<Button-5>", self._scroll_file_organisation, add="+")
+        for child in widget.winfo_children():
+            self._bind_file_organisation_scroll(child)
 
     def _apply_appearance_settings(self, _event=None):
         changed_combobox = getattr(_event, "widget", None) if _event is not None else None
