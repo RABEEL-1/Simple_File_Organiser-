@@ -8,6 +8,7 @@ import threading
 import time
 from activity_history import ActivityHistory
 from saved_folders import SavedFolders
+from app_settings import AppSettings
 from theme_manager import ThemeManager
 from organiser import (
     OrganisationInterruptedError,
@@ -23,7 +24,12 @@ class FileOrganiserApp:
 
         self.root = root
 
-        self.theme_manager = ThemeManager()
+        self.settings_store = app_settings if app_settings is not None else AppSettings()
+        self.appearance_settings = self.settings_store.load()
+        self.theme_manager = ThemeManager(
+            self.appearance_settings["theme"],
+            self.appearance_settings["accent_color"]
+        )
 
         self.root.title("File Organiser")
         self.root.geometry("1000x650")
@@ -64,6 +70,7 @@ class FileOrganiserApp:
 
         self.create_sidebar()
         self.create_main_content()
+        self.theme_manager.apply(self.root)
         self._sync_navigation_state()
 
     # ==========================
@@ -92,11 +99,12 @@ class FileOrganiserApp:
         app_name.pack(pady=30)
 
         # Navigation buttons
-        buttons = ["Dashboard", "My Folders", "Activity"]
+        buttons = ["Dashboard", "My Folders", "Activity", "Settings"]
         page_commands = {
             "Dashboard": self.show_dashboard_page,
             "My Folders": self.show_my_folders_page,
             "Activity": self.show_activity_page,
+            "Settings": self.show_settings_page
         }
         self.navigation_buttons = {}
 
@@ -300,6 +308,7 @@ class FileOrganiserApp:
         )
 
         self.browse_button.grid(row=0, column=0, sticky="ew", padx=(0, 5), pady=4)
+        self.theme_manager.register(self.browse_button, "accent_button")
         self.save_folder_button = tk.Button(
             folder_actions,
             text="Save Current Folder",
@@ -314,6 +323,7 @@ class FileOrganiserApp:
             cursor="hand2"
         )
         self.save_folder_button.grid(row=0, column=1, sticky="ew", padx=(5, 0), pady=4)
+        self.theme_manager.register(self.save_folder_button, "accent_soft_button")
         self.preview_button = tk.Button(
             folder_actions,
             text="Preview Files",
@@ -328,6 +338,7 @@ class FileOrganiserApp:
             cursor="hand2"
         )
         self.preview_button.grid(row=1, column=0, sticky="ew", padx=(0, 5), pady=4)
+        self.theme_manager.register(self.preview_button, "accent_outline_button")
         self.organise_button = tk.Button(
             folder_actions,
             text="Organise Files",
@@ -343,6 +354,7 @@ class FileOrganiserApp:
             cursor="hand2"
         )
         self.organise_button.grid(row=1, column=1, sticky="ew", padx=(5, 0), pady=4)
+        self.theme_manager.register(self.organise_button, "success_button")
 
         progress_frame = tk.Frame(folder_frame, bg=self.theme_manager.color("surface"))
         progress_frame.pack(fill="x", pady=(8, 0))
@@ -378,6 +390,255 @@ class FileOrganiserApp:
 
         self._create_activity_page()
         self._create_my_folders_page()
+        self._create_settings_page()
+
+    def _create_settings_page(self):
+        self.settings_page = tk.Frame(
+            self.main_content,
+            bg=self.theme_manager.color("page")
+        )
+        heading = tk.Label(
+            self.settings_page,
+            text="Settings",
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 24, "bold")
+        )
+        heading.pack(anchor="w", padx=30, pady=(18, 4))
+        description = tk.Label(
+            self.settings_page,
+            text="Adjust the appearance and file organisation information.",
+            bg=self.theme_manager.color("page"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 10)
+        )
+        description.pack(anchor="w", padx=30, pady=(0, 12))
+
+        self.settings_section_open = {
+            "appearance": False,
+        }
+
+        appearance_section = tk.Frame(
+            self.settings_page,
+            bg=self.theme_manager.color("surface"),
+            padx=18,
+            pady=12
+        )
+        appearance_section.pack(fill="x", padx=30, pady=(0, 12))
+        appearance_header = tk.Frame(
+            appearance_section,
+            bg=self.theme_manager.color("surface"),
+            cursor="hand2"
+        )
+        appearance_header.pack(fill="x")
+        appearance_text = tk.Frame(
+            appearance_header,
+            bg=self.theme_manager.color("surface"),
+            cursor="hand2"
+        )
+        appearance_text.pack(side="left", fill="x", expand=True)
+        appearance_title = tk.Label(
+            appearance_text,
+            text="Appearance",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 15, "bold")
+        )
+        appearance_title.pack(anchor="w")
+        appearance_description = tk.Label(
+            appearance_text,
+            text="Choose the theme and accent colour used throughout the application.",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI Semibold", 9),
+            wraplength=700,
+            justify="left",
+            cursor="hand2"
+        )
+        appearance_description.pack(anchor="w", pady=(2, 0))
+        self.appearance_indicator = tk.Label(
+            appearance_header,
+            text=">",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 14, "bold"),
+            cursor="hand2"
+        )
+        self.appearance_indicator.pack(side="right", padx=(12, 4))
+        self.appearance_content = tk.Frame(
+            appearance_section,
+            bg=self.theme_manager.color("surface")
+        )
+
+        def toggle_appearance(_event=None):
+            self._toggle_settings_section("appearance")
+
+        for widget in (appearance_header, appearance_text, appearance_title,
+                       appearance_description, self.appearance_indicator):
+            widget.bind("<Button-1>", toggle_appearance, add="+")
+
+        theme_row = tk.Frame(self.appearance_content, bg=self.theme_manager.color("surface"))
+        theme_row.pack(fill="x", pady=6)
+        theme_text = tk.Frame(theme_row, bg=self.theme_manager.color("surface"))
+        theme_text.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            theme_text,
+            text="Theme",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 11, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            theme_text,
+            text="Choose Light or Dark appearance.",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9)
+        ).pack(anchor="w", pady=(2, 0))
+        self.theme_var = tk.StringVar(value=self.theme_manager.theme)
+        self.theme_choice_border = tk.Frame(
+            theme_row,
+            bg=self.theme_manager.color("combobox_border"),
+            padx=1,
+            pady=1,
+        )
+        self.theme_choice_border.pack(side="right", padx=(16, 0))
+        self.theme_choice = ttk.Combobox(
+            self.theme_choice_border,
+            textvariable=self.theme_var,
+            values=("Light", "Dark"),
+            state="readonly",
+            width=14,
+            style="FileOrganiser.TCombobox"
+        )
+        self.theme_choice.pack()
+        self.theme_manager.register_combobox_border(
+            self.theme_choice_border, self.theme_choice
+        )
+        self.theme_choice.bind("<<ComboboxSelected>>", self._apply_appearance_settings)
+
+        separator = tk.Frame(self.appearance_content, height=1, bg=self.theme_manager.color("border"))
+        separator.pack(fill="x", pady=12)
+
+        accent_row = tk.Frame(self.appearance_content, bg=self.theme_manager.color("surface"))
+        accent_row.pack(fill="x", pady=6)
+        accent_text = tk.Frame(accent_row, bg=self.theme_manager.color("surface"))
+        accent_text.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            accent_text,
+            text="Accent Colour",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 11, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            accent_text,
+            text="Choose the colour used for primary actions and selection highlights.",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9),
+            wraplength=560,
+            justify="left"
+        ).pack(anchor="w", pady=(2, 0))
+        self.accent_var = tk.StringVar(value=self.theme_manager.accent_color)
+        self.accent_choice_border = tk.Frame(
+            accent_row,
+            bg=self.theme_manager.color("combobox_border"),
+            padx=1,
+            pady=1,
+        )
+        self.accent_choice_border.pack(side="right", padx=(16, 0))
+        self.accent_choice = ttk.Combobox(
+            self.accent_choice_border,
+            textvariable=self.accent_var,
+            values=("Blue", "Purple", "Green", "Teal", "Orange"),
+            state="readonly",
+            width=14,
+            style="FileOrganiser.TCombobox"
+        )
+        self.accent_choice.pack()
+        self.theme_manager.register_combobox_border(
+            self.accent_choice_border, self.accent_choice
+        )
+        self.accent_choice.bind("<<ComboboxSelected>>", self._apply_appearance_settings)
+
+
+    def _toggle_settings_section(self, section):
+        is_open = not self.settings_section_open[section]
+        self.settings_section_open[section] = is_open
+        if section == "appearance":
+            if is_open:
+                self.appearance_content.pack(fill="x", pady=(10, 0))
+            else:
+                self.appearance_content.pack_forget()
+            self.appearance_indicator.configure(text="v" if is_open else ">")
+
+
+    def _apply_appearance_settings(self, _event=None):
+        changed_combobox = getattr(_event, "widget", None) if _event is not None else None
+        theme = self.theme_var.get()
+        accent_color = self.accent_var.get()
+        selected_value = changed_combobox.get() if changed_combobox is not None else None
+        if changed_combobox is not None:
+            # On Windows, ttk's native readonly Combobox emits this event while
+            # its dropdown is closing. Defer restyling until that popup is gone.
+            self.root.after_idle(
+                self._apply_appearance_settings_values,
+                theme,
+                accent_color,
+                changed_combobox,
+                selected_value,
+            )
+            return
+
+        self._apply_appearance_settings_values(theme, accent_color)
+
+    def _apply_appearance_settings_values(
+        self, theme, accent_color, changed_combobox=None, selected_value=None
+    ):
+        self.theme_manager.apply(self.root, theme, accent_color)
+        self.appearance_settings = {
+            "theme": self.theme_manager.theme,
+            "accent_color": self.theme_manager.accent_color,
+        }
+        if self.preview_tree is not None:
+            self.preview_tree.tag_configure(
+                "evenrow",
+                background=self.theme_manager.color("surface"),
+                foreground=self.theme_manager.color("text")
+            )
+            self.preview_tree.tag_configure(
+                "oddrow",
+                background=self.theme_manager.color("row_alt"),
+                foreground=self.theme_manager.color("text")
+            )
+        if hasattr(self, "saved_folders_rows"):
+            self._refresh_saved_folders()
+        self._save_app_settings("Appearance Settings Error")
+        if changed_combobox is not None:
+            try:
+                if changed_combobox.winfo_exists():
+                    changed_combobox.set(selected_value)
+                    changed_combobox.selection_clear()
+                    changed_combobox.icursor(tk.END)
+                    self.root.focus_set()
+            except (AttributeError, tk.TclError):
+                pass
+
+
+    def _save_app_settings(self, error_title="Settings Error"):
+        try:
+            self.settings_store.save(
+                self.theme_manager.theme,
+                self.theme_manager.accent_color
+            )
+        except (OSError, ValueError) as error:
+            messagebox.showerror(
+                error_title,
+                f"The setting changed for this session but could not be saved:\n{error}"
+            )
+            return False
+        return True
 
 
     def _create_activity_page(self):
@@ -798,6 +1059,8 @@ class FileOrganiserApp:
         self._refresh_activity_history()
         self._show_content_page(self.activity_page)
 
+    def show_settings_page(self):
+        self._show_content_page(self.settings_page)
 
     def _refresh_activity_history(self):
         try:
@@ -1039,6 +1302,7 @@ class FileOrganiserApp:
                 }
             )]
         )
+        self.theme_manager.apply_styles(self.root)
 
     # ==========================
     # STATISTICS CARDS
@@ -1112,12 +1376,14 @@ class FileOrganiserApp:
 
     def _reset_progress_display(self):
         self._organising_total = 0
+        self.theme_manager.set_progress_complete(False)
         self.progress_bar.stop()
         self.progress_bar.configure(
             mode="determinate",
             maximum=100,
             value=0
         )
+        self.theme_manager.apply_styles(self.root)
         self.progress_percent_label.config(text="0%")
         self.progress_count_label.config(text="Processed 0 of 0 files")
     def preview_files(self):
@@ -1306,6 +1572,7 @@ class FileOrganiserApp:
         description.pack(anchor="w", pady=(4, 0))
 
         columns = ("filename", "extension", "category")
+        self._configure_preview_tree_style()
 
         table_frame = tk.Frame(preview_window, bg=self.theme_manager.color("surface"))
         table_frame.pack(fill="both", expand=True, padx=18, pady=(2, 4))
@@ -1390,6 +1657,8 @@ class FileOrganiserApp:
         )
         total_label.pack(side="right")
 
+    def _configure_preview_tree_style(self):
+        self.theme_manager.apply_styles(self.root)
 
     def _close_preview_window(self, event=None):
         preview_window = self.preview_window
@@ -1409,6 +1678,8 @@ class FileOrganiserApp:
 
     def _close_preview_if_focus_left(self, preview_window):
         if self.preview_window is not preview_window or not preview_window.winfo_exists():
+            return
+        if self.current_page is getattr(self, "settings_page", None):
             return
 
         focused_widget = self.root.focus_get()
@@ -1586,10 +1857,7 @@ class FileOrganiserApp:
             cursor="hand2"
         )
         organise_button.pack(side="right")
-        organise_button.configure(
-            bg=self.theme_manager.color("success"),
-            fg=self.theme_manager.color("on_accent")
-        )
+        self.theme_manager.register(organise_button, "accent_button")
 
         dialog.update_idletasks()
         width = min(max(500, dialog.winfo_reqwidth()), max(500, self.root.winfo_screenwidth() - 40))
@@ -1697,6 +1965,13 @@ class FileOrganiserApp:
         self.save_folder_button.config(state=state)
         self.preview_button.config(state=state)
         self.organise_button.config(state=state)
+        for button in (
+            self.browse_button,
+            self.save_folder_button,
+            self.preview_button,
+            self.organise_button,
+        ):
+            self.theme_manager.refresh_button(button)
         if hasattr(self, "clear_activity_button"):
             self.clear_activity_button.config(state=state)
 
@@ -1836,6 +2111,8 @@ class FileOrganiserApp:
             maximum=completed_value,
             value=completed_value
         )
+        self.theme_manager.set_progress_complete(True)
+        self.theme_manager.apply_styles(self.root)
         self.progress_percent_label.config(text="100%")
         if self._organising_total:
             self.progress_count_label.config(
