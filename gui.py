@@ -1,5 +1,6 @@
 
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import filedialog, ttk, messagebox
 from datetime import datetime, timezone
 import os
@@ -427,6 +428,7 @@ class FileOrganiserApp:
             "appearance": False,
             "general": False,
             "file_organisation": False,
+            "about": False,
         }
 
         appearance_section = tk.Frame(
@@ -816,8 +818,208 @@ class FileOrganiserApp:
         for widget in file_text.winfo_children():
             widget.bind("<Button-1>", toggle_file_organisation, add="+")
 
-        self.settings_page.bind("<Configure>", self._resize_settings_category_area, add="+")
+        self.about_section = tk.Frame(
+            self.settings_page,
+            bg=self.theme_manager.color("surface"),
+            padx=18,
+            pady=12
+        )
+        self.about_section.pack(fill="x", padx=30, pady=(0, 12))
+        self.about_header = tk.Frame(
+            self.about_section,
+            bg=self.theme_manager.color("surface"),
+            cursor="hand2"
+        )
+        self.about_header.pack(fill="x")
+        about_header_text = tk.Frame(
+            self.about_header,
+            bg=self.theme_manager.color("surface"),
+            cursor="hand2"
+        )
+        about_header_text.pack(side="left", fill="x", expand=True)
+        about_title = tk.Label(
+            about_header_text,
+            text="About",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 15, "bold"),
+            cursor="hand2"
+        )
+        about_title.pack(anchor="w")
+        self.about_indicator = tk.Label(
+            self.about_header,
+            text=">",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 14, "bold"),
+            cursor="hand2"
+        )
+        self.about_indicator.pack(side="right", padx=(12, 4))
+        self.about_expanded = tk.Frame(
+            self.about_section,
+            bg=self.theme_manager.color("surface")
+        )
+        self.about_canvas = tk.Canvas(
+            self.about_expanded,
+            bg=self.theme_manager.color("surface"),
+            highlightthickness=0,
+            borderwidth=0
+        )
+        self.about_scrollbar = ttk.Scrollbar(
+            self.about_expanded,
+            orient="vertical",
+            command=self.about_canvas.yview
+        )
+        self.about_canvas.configure(yscrollcommand=self.about_scrollbar.set)
+        self.about_canvas.pack(side="left", fill="x", expand=True, pady=(10, 0))
+        self.about_scrollbar.pack(side="right", fill="y", pady=(10, 0))
+        self.about_content = tk.Frame(
+            self.about_canvas,
+            bg=self.theme_manager.color("surface"),
+            padx=2
+        )
+        self._about_canvas_window = self.about_canvas.create_window(
+            (0, 0), window=self.about_content, anchor="nw"
+        )
+        self.about_content.bind(
+            "<Configure>", self._update_about_scrollregion, add="+"
+        )
+        self.about_canvas.bind(
+            "<Configure>", self._resize_about_canvas, add="+"
+        )
+        self.about_canvas.bind("<MouseWheel>", self._scroll_about_content, add="+")
+        self.about_canvas.bind("<Button-4>", self._scroll_about_content, add="+")
+        self.about_canvas.bind("<Button-5>", self._scroll_about_content, add="+")
 
+        def toggle_about(_event=None):
+            self._toggle_settings_section("about")
+
+        for widget in (self.about_header, about_header_text, about_title,
+                       self.about_indicator):
+            widget.bind("<Button-1>", toggle_about, add="+")
+
+        self.about_content.columnconfigure(0, weight=1, uniform="about_columns")
+        self.about_content.columnconfigure(1, weight=1, uniform="about_columns")
+        self.about_developer_column = tk.Frame(
+            self.about_content,
+            bg=self.theme_manager.color("surface")
+        )
+        self.about_developer_column.grid(
+            row=0, column=0, sticky="nw", padx=(0, 18)
+        )
+        self.about_built_column = tk.Frame(
+            self.about_content,
+            bg=self.theme_manager.color("surface")
+        )
+        self.about_built_column.grid(row=0, column=1, sticky="new")
+
+        developer_label = tk.Label(
+            self.about_developer_column,
+            text="Developer",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9, "bold")
+        )
+        developer_label.pack(anchor="w")
+        self.about_signature_label = tk.Label(
+            self.about_developer_column,
+            text="Raubeel",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("accent_tinted_text"),
+            font=self._about_signature_font()
+        )
+        self.about_signature_label.pack(anchor="w", pady=(1, 12))
+
+        tk.Label(
+            self.about_built_column,
+            text="Built with",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9, "bold")
+        ).pack(anchor="w", pady=(0, 5))
+        technology_row = tk.Frame(
+            self.about_built_column,
+            bg=self.theme_manager.color("surface")
+        )
+        technology_row.pack(fill="x", anchor="w")
+        self.about_technology_row = technology_row
+        self.about_technology_labels = []
+        for technology in ("Python", "Tkinter", "SQLite", "JSON"):
+            chip = tk.Label(
+                technology_row,
+                text=technology,
+                bg=self.theme_manager.color("accent_soft"),
+                fg=self.theme_manager.color("accent_tinted_text"),
+                font=("Segoe UI", 8, "bold"),
+                padx=9,
+                pady=4
+            )
+            self.about_technology_labels.append(chip)
+        self.about_technology_row.bind(
+            "<Configure>", self._layout_about_technology_labels, add="+"
+        )
+
+        self._bind_about_scroll(self.about_content)
+        self.settings_page.bind("<Configure>", self._resize_settings_category_area, add="+")
+        self.settings_page.bind("<Configure>", self._resize_about_area, add="+")
+
+    def _about_signature_font(self):
+        try:
+            installed_families = {
+                family.casefold(): family for family in tkfont.families(self.root)
+            }
+        except tk.TclError:
+            installed_families = {}
+        for family in (
+            "Segoe Script",
+            "Lucida Handwriting",
+            "Monotype Corsiva",
+            "Brush Script MT",
+            "Segoe Print",
+        ):
+            installed = installed_families.get(family.casefold())
+            if installed:
+                return (installed, 18)
+        fallback_family = installed_families.get("segoe ui", "Segoe UI")
+        return (fallback_family, 15, "italic")
+
+    def _layout_about_technology_labels(self, event=None):
+        available_width = max(
+            1,
+            event.width if event is not None else self.about_technology_row.winfo_width()
+        )
+        row = 0
+        column = 0
+        used_width = 0
+        gap = 6
+        for chip in self.about_technology_labels:
+            chip_width = chip.winfo_reqwidth()
+            if column and used_width + chip_width > available_width:
+                row += 1
+                column = 0
+                used_width = 0
+            chip.grid(
+                row=row,
+                column=column,
+                sticky="w",
+                padx=(0, gap),
+                pady=(0, 4)
+            )
+            used_width += chip_width + gap
+            column += 1
+
+    def _refresh_about_theme(self):
+        if not hasattr(self, "about_signature_label"):
+            return
+        soft_accent = self.theme_manager.color("accent_soft")
+        self.about_signature_label.configure(
+            fg=self.theme_manager.color("accent_tinted_text")
+        )
+        for chip in self.about_technology_labels:
+            chip.configure(
+                bg=soft_accent,
+                fg=self.theme_manager.color("accent_tinted_text")
+            )
 
     def _toggle_settings_section(self, section):
         is_open = not self.settings_section_open[section]
@@ -834,6 +1036,13 @@ class FileOrganiserApp:
             else:
                 self.general_content.pack_forget()
             self.general_indicator.configure(text="v" if is_open else ">")
+        elif section == "about":
+            if is_open:
+                self.about_expanded.pack(fill="x", pady=(10, 0))
+                self.about_expanded.pack_propagate(False)
+            else:
+                self.about_expanded.pack_forget()
+            self.about_indicator.configure(text="v" if is_open else ">")
         else:
             if is_open:
                 self.file_organisation_content.pack(fill="x", pady=(10, 0))
@@ -853,18 +1062,67 @@ class FileOrganiserApp:
             + self.appearance_indicator.winfo_height()
             + self.general_indicator.winfo_height()
             + self.file_organisation_indicator.winfo_height()
+            + self.about_indicator.winfo_height()
             + 110
         )
         if self.settings_section_open.get("appearance"):
             reserved_height += self.appearance_content.winfo_reqheight()
         if self.settings_section_open.get("general"):
             reserved_height += self.general_content.winfo_reqheight()
+        if self.settings_section_open.get("about"):
+            reserved_height += self.about_expanded.winfo_height()
         available_height = max(90, page_height - reserved_height)
         available_height = min(available_height, max(100, int(page_height * 0.45)))
         canvas_height = min(220, available_height)
         self.file_organisation_canvas.configure(height=canvas_height)
         self.file_organisation_content.configure(height=canvas_height + 10)
 
+    def _resize_about_area(self, _event=None):
+        if not self.settings_section_open.get("about"):
+            return
+        page_height = max(1, self.settings_page.winfo_height())
+        reserved_height = (
+            self.settings_page.winfo_children()[0].winfo_height()
+            + self.settings_page.winfo_children()[1].winfo_height()
+            + self.appearance_indicator.winfo_height()
+            + self.general_indicator.winfo_height()
+            + self.file_organisation_indicator.winfo_height()
+            + self.about_indicator.winfo_height()
+            + 110
+        )
+        if self.settings_section_open.get("appearance"):
+            reserved_height += self.appearance_content.winfo_reqheight()
+        if self.settings_section_open.get("general"):
+            reserved_height += self.general_content.winfo_reqheight()
+        if self.settings_section_open.get("file_organisation"):
+            reserved_height += self.file_organisation_content.winfo_height()
+        available_height = max(72, page_height - reserved_height)
+        available_height = min(240, available_height, max(80, int(page_height * 0.40)))
+        self.about_canvas.configure(height=available_height)
+        self.about_expanded.configure(height=available_height + 10)
+
+    def _resize_about_canvas(self, event):
+        self.about_canvas.itemconfigure(self._about_canvas_window, width=event.width)
+
+    def _update_about_scrollregion(self, _event=None):
+        self.about_canvas.configure(scrollregion=self.about_canvas.bbox("all"))
+
+    def _scroll_about_content(self, event):
+        if getattr(event, "num", None) == 4:
+            direction = -1
+        elif getattr(event, "num", None) == 5:
+            direction = 1
+        else:
+            direction = -1 if event.delta > 0 else 1
+        self.about_canvas.yview_scroll(direction, "units")
+        return "break"
+
+    def _bind_about_scroll(self, widget):
+        widget.bind("<MouseWheel>", self._scroll_about_content, add="+")
+        widget.bind("<Button-4>", self._scroll_about_content, add="+")
+        widget.bind("<Button-5>", self._scroll_about_content, add="+")
+        for child in widget.winfo_children():
+            self._bind_about_scroll(child)
 
     def _resize_file_organisation_canvas(self, event):
         self.file_organisation_canvas.itemconfigure(
@@ -921,6 +1179,7 @@ class FileOrganiserApp:
     ):
         self.theme_manager.apply(self.root, theme, accent_color)
         self._refresh_remember_folder_checkbox()
+        self._refresh_about_theme()
         self.appearance_settings = {
             "theme": self.theme_manager.theme,
             "accent_color": self.theme_manager.accent_color,
