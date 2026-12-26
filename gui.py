@@ -27,6 +27,12 @@ class FileOrganiserApp:
 
         self.settings_store = app_settings if app_settings is not None else AppSettings()
         self.appearance_settings = self.settings_store.load()
+        self.remember_last_selected_folder = self.appearance_settings.get(
+            "remember_last_selected_folder", True
+        )
+        self.last_selected_folder = self.appearance_settings.get(
+            "last_selected_folder", ""
+        )
         self.theme_manager = ThemeManager(
             self.appearance_settings["theme"],
             self.appearance_settings["accent_color"]
@@ -73,6 +79,8 @@ class FileOrganiserApp:
         self.create_main_content()
         self.theme_manager.apply(self.root)
         self._sync_navigation_state()
+        if self.remember_last_selected_folder and self.last_selected_folder:
+            self.root.after_idle(self._restore_last_selected_folder)
 
     # ==========================
     # SIDEBAR
@@ -417,6 +425,7 @@ class FileOrganiserApp:
 
         self.settings_section_open = {
             "appearance": False,
+            "general": False,
             "file_organisation": False,
         }
 
@@ -563,6 +572,114 @@ class FileOrganiserApp:
             self.accent_choice_border, self.accent_choice
         )
         self.accent_choice.bind("<<ComboboxSelected>>", self._apply_appearance_settings)
+
+        general_section = tk.Frame(
+            self.settings_page,
+            bg=self.theme_manager.color("surface"),
+            padx=18,
+            pady=12
+        )
+        general_section.pack(fill="x", padx=30, pady=(0, 12))
+        general_header = tk.Frame(
+            general_section,
+            bg=self.theme_manager.color("surface"),
+            cursor="hand2"
+        )
+        general_header.pack(fill="x")
+        general_text = tk.Frame(
+            general_header,
+            bg=self.theme_manager.color("surface"),
+            cursor="hand2"
+        )
+        general_text.pack(side="left", fill="x", expand=True)
+        general_title = tk.Label(
+            general_text,
+            text="General",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 15, "bold"),
+            cursor="hand2"
+        )
+        general_title.pack(anchor="w")
+        general_description = tk.Label(
+            general_text,
+            text="Set everyday application preferences.",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9),
+            cursor="hand2"
+        )
+        general_description.pack(anchor="w", pady=(2, 0))
+        self.general_indicator = tk.Label(
+            general_header,
+            text=">",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 14, "bold"),
+            cursor="hand2"
+        )
+        self.general_indicator.pack(side="right", padx=(12, 4))
+        self.general_content = tk.Frame(
+            general_section,
+            bg=self.theme_manager.color("surface")
+        )
+
+        def toggle_general(_event=None):
+            self._toggle_settings_section("general")
+
+        for widget in (general_header, general_text, general_title,
+                       general_description, self.general_indicator):
+            widget.bind("<Button-1>", toggle_general, add="+")
+
+        remember_row = tk.Frame(
+            self.general_content,
+            bg=self.theme_manager.color("surface")
+        )
+        remember_row.pack(fill="x", pady=(2, 4))
+        remember_text = tk.Frame(
+            remember_row,
+            bg=self.theme_manager.color("surface")
+        )
+        remember_text.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            remember_text,
+            text="Remember Last Selected Folder",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            font=("Segoe UI", 11, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            remember_text,
+            text="Automatically reopen the last folder you selected when the application starts.",
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("muted"),
+            font=("Segoe UI", 9),
+            wraplength=620,
+            justify="left"
+        ).pack(anchor="w", pady=(2, 0))
+        self.remember_last_selected_folder_var = tk.BooleanVar(
+            master=self.root,
+            value=self.remember_last_selected_folder
+        )
+        self.remember_last_selected_folder_checkbox = tk.Checkbutton(
+            remember_row,
+            text="Enabled" if self.remember_last_selected_folder else "Disabled",
+            variable=self.remember_last_selected_folder_var,
+            command=self._on_remember_last_selected_folder_changed,
+            bg=self.theme_manager.color("surface"),
+            fg=self.theme_manager.color("text"),
+            activebackground=self.theme_manager.color("surface"),
+            activeforeground=self.theme_manager.color("text"),
+            selectcolor=self.theme_manager.color("accent_soft"),
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=8,
+            pady=5,
+            cursor="hand2"
+        )
+        self.remember_last_selected_folder_checkbox.pack(side="right", padx=(12, 0))
 
         file_section = tk.Frame(
             self.settings_page,
@@ -711,6 +828,12 @@ class FileOrganiserApp:
             else:
                 self.appearance_content.pack_forget()
             self.appearance_indicator.configure(text="v" if is_open else ">")
+        elif section == "general":
+            if is_open:
+                self.general_content.pack(fill="x", pady=(10, 0))
+            else:
+                self.general_content.pack_forget()
+            self.general_indicator.configure(text="v" if is_open else ">")
         else:
             if is_open:
                 self.file_organisation_content.pack(fill="x", pady=(10, 0))
@@ -728,11 +851,14 @@ class FileOrganiserApp:
             self.settings_page.winfo_children()[0].winfo_height()
             + self.settings_page.winfo_children()[1].winfo_height()
             + self.appearance_indicator.winfo_height()
+            + self.general_indicator.winfo_height()
             + self.file_organisation_indicator.winfo_height()
             + 110
         )
         if self.settings_section_open.get("appearance"):
             reserved_height += self.appearance_content.winfo_reqheight()
+        if self.settings_section_open.get("general"):
+            reserved_height += self.general_content.winfo_reqheight()
         available_height = max(90, page_height - reserved_height)
         available_height = min(available_height, max(100, int(page_height * 0.45)))
         canvas_height = min(220, available_height)
@@ -794,6 +920,7 @@ class FileOrganiserApp:
         self, theme, accent_color, changed_combobox=None, selected_value=None
     ):
         self.theme_manager.apply(self.root, theme, accent_color)
+        self._refresh_remember_folder_checkbox()
         self.appearance_settings = {
             "theme": self.theme_manager.theme,
             "accent_color": self.theme_manager.accent_color,
@@ -822,12 +949,29 @@ class FileOrganiserApp:
             except (AttributeError, tk.TclError):
                 pass
 
+    def _refresh_remember_folder_checkbox(self):
+        checkbox = getattr(self, "remember_last_selected_folder_checkbox", None)
+        if checkbox is None:
+            return
+        try:
+            if checkbox.winfo_exists():
+                checkbox.configure(
+                    bg=self.theme_manager.color("surface"),
+                    fg=self.theme_manager.color("text"),
+                    activebackground=self.theme_manager.color("surface"),
+                    activeforeground=self.theme_manager.color("text"),
+                    selectcolor=self.theme_manager.color("accent_soft"),
+                )
+        except tk.TclError:
+            pass
 
     def _save_app_settings(self, error_title="Settings Error"):
         try:
             self.settings_store.save(
                 self.theme_manager.theme,
-                self.theme_manager.accent_color
+                self.theme_manager.accent_color,
+                remember_last_selected_folder=self.remember_last_selected_folder,
+                last_selected_folder=self.last_selected_folder,
             )
         except (OSError, ValueError) as error:
             messagebox.showerror(
@@ -836,6 +980,28 @@ class FileOrganiserApp:
             )
             return False
         return True
+
+    def _on_remember_last_selected_folder_changed(self):
+        self.remember_last_selected_folder = bool(
+            self.remember_last_selected_folder_var.get()
+        )
+        self.remember_last_selected_folder_checkbox.configure(
+            text="Enabled" if self.remember_last_selected_folder else "Disabled"
+        )
+        self._save_app_settings("General Settings Error")
+
+    def _restore_last_selected_folder(self):
+        if not self.remember_last_selected_folder or not self.last_selected_folder:
+            return
+        try:
+            available = os.path.isdir(self.last_selected_folder)
+        except (OSError, TypeError, ValueError):
+            available = False
+        if available:
+            self._select_folder(
+                self.last_selected_folder,
+                scan_purpose="startup_restore"
+            )
 
 
     def _create_activity_page(self):
@@ -1563,6 +1729,16 @@ class FileOrganiserApp:
 
     def _select_folder(self, folder_path, scan_purpose="detection"):
         self.selected_folder = folder_path
+        if self.remember_last_selected_folder:
+            try:
+                folder_is_valid = os.path.isdir(folder_path)
+            except (OSError, TypeError, ValueError):
+                folder_is_valid = False
+            if folder_is_valid:
+                remembered_path = os.path.abspath(folder_path)
+                if remembered_path != self.last_selected_folder:
+                    self.last_selected_folder = remembered_path
+                    self._save_app_settings("Folder Preference Error")
         self.files_detected = 0
         self.files_organised = 0
         self.files_detected_label.config(text=self.files_detected)
@@ -1628,6 +1804,13 @@ class FileOrganiserApp:
             self._scan_thread = None
             self.files_detected = 0
             self.files_detected_label.config(text=0)
+            if purpose == "startup_restore":
+                self.selected_folder = ""
+                self.folder_label.config(
+                    text="No folder selected",
+                    fg=self.theme_manager.color("muted")
+                )
+                return
             messagebox.showerror(
                 "Scanning error",
                 f"Could not start scanning the selected folder:\n{error}"
@@ -1680,6 +1863,13 @@ class FileOrganiserApp:
                 self._confirmation_pending = False
             self.files_detected = 0
             self.files_detected_label.config(text=0)
+            if purpose == "startup_restore":
+                self.selected_folder = ""
+                self.folder_label.config(
+                    text="No folder selected",
+                    fg=self.theme_manager.color("muted")
+                )
+                return
             messagebox.showerror(
                 "Scanning error",
                 f"Could not scan the selected folder:\n{folder_path}\n\n{result}"

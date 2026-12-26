@@ -7,6 +7,8 @@ from pathlib import Path
 DEFAULT_SETTINGS = {
     "theme": "Light",
     "accent_color": "Blue",
+    "remember_last_selected_folder": True,
+    "last_selected_folder": "",
 }
 VALID_THEMES = {"light": "Light", "dark": "Dark"}
 VALID_ACCENTS = {
@@ -55,21 +57,54 @@ class AppSettings:
         accent_color = VALID_ACCENTS.get(
             str(raw_settings.get("accent_color", "")).lower()
         )
+        remember_last_selected_folder = raw_settings.get(
+            "remember_last_selected_folder",
+            DEFAULT_SETTINGS["remember_last_selected_folder"],
+        )
+        if not isinstance(remember_last_selected_folder, bool):
+            remember_last_selected_folder = DEFAULT_SETTINGS[
+                "remember_last_selected_folder"
+            ]
+        last_selected_folder = raw_settings.get("last_selected_folder", "")
+        if not isinstance(last_selected_folder, str):
+            last_selected_folder = ""
         return {
             "theme": theme or DEFAULT_SETTINGS["theme"],
             "accent_color": accent_color or DEFAULT_SETTINGS["accent_color"],
+            "remember_last_selected_folder": remember_last_selected_folder,
+            "last_selected_folder": last_selected_folder,
         }
 
-    def save(self, theme, accent_color):
+    def save(
+        self,
+        theme,
+        accent_color,
+        remember_last_selected_folder=None,
+        last_selected_folder=None,
+    ):
         normalized_theme = VALID_THEMES.get(str(theme).lower())
         normalized_accent = VALID_ACCENTS.get(str(accent_color).lower())
         if normalized_theme is None or normalized_accent is None:
             raise ValueError("Unsupported theme or accent colour")
 
+        existing_settings = self.load()
+        if remember_last_selected_folder is None:
+            remember_last_selected_folder = existing_settings[
+                "remember_last_selected_folder"
+            ]
+        elif not isinstance(remember_last_selected_folder, bool):
+            raise ValueError("Remember Last Selected Folder must be true or false")
+
+        if last_selected_folder is None:
+            last_selected_folder = existing_settings["last_selected_folder"]
+        elif not isinstance(last_selected_folder, str):
+            raise ValueError("The remembered folder path must be text")
 
         settings = {
             "theme": normalized_theme,
             "accent_color": normalized_accent,
+            "remember_last_selected_folder": remember_last_selected_folder,
+            "last_selected_folder": last_selected_folder,
         }
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = None
