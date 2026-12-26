@@ -3,6 +3,8 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import filedialog, ttk, messagebox
 from datetime import datetime, timezone
+import math
+import ctypes
 import os
 import queue
 import threading
@@ -18,6 +20,57 @@ from organiser import (
     organise_files,
     scan_files
 )
+
+
+def _get_windows_work_area():
+    """Return the primary Windows work area as (left, top, right, bottom)."""
+    if os.name != "nt":
+        return None
+
+    class RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_long),
+            ("top", ctypes.c_long),
+            ("right", ctypes.c_long),
+            ("bottom", ctypes.c_long),
+        ]
+
+    try:
+        rectangle = RECT()
+        system_parameters_info = ctypes.windll.user32.SystemParametersInfoW
+        succeeded = system_parameters_info(
+            0x0030, 0, ctypes.byref(rectangle), 0  # SPI_GETWORKAREA
+        )
+        if succeeded and rectangle.right > rectangle.left and rectangle.bottom > rectangle.top:
+            return (
+                rectangle.left,
+                rectangle.top,
+                rectangle.right,
+                rectangle.bottom,
+            )
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _calculate_startup_geometry(work_area):
+    """Return (width, height, x, y) fitted and centred in a work area."""
+    left, top, right, bottom = work_area
+    work_width = max(1, right - left)
+    work_height = max(1, bottom - top)
+
+    # Keep the previous minimum-size protections while ensuring that the
+    # requested client dimensions never exceed the usable desktop bounds.
+    minimum_width = max(1, min(760, work_width - 40 if work_width > 40 else work_width))
+    minimum_height = max(1, min(520, work_height - 60 if work_height > 60 else work_height))
+    available_width = max(minimum_width, work_width - 40)
+    available_height = max(minimum_height, work_height - 60)
+    width = min(available_width, max(minimum_width, round(work_width * 0.81)))
+    height = min(available_height, max(minimum_height, round(work_height * 0.83)))
+    x = left + (work_width - width) // 2
+    centered_y = top + (work_height - height) // 2
+    y = max(top, centered_y - 25)
+    return width, height, x, y
 
 
 class FileOrganiserApp:
@@ -40,7 +93,25 @@ class FileOrganiserApp:
         )
 
         self.root.title("File Organiser")
-        self.root.geometry("1000x650")
+        work_area = _get_windows_work_area()
+        if work_area is None:
+            work_area = (
+                0,
+                0,
+                self.root.winfo_screenwidth(),
+                self.root.winfo_screenheight(),
+            )
+        work_left, work_top, work_right, work_bottom = work_area
+        work_width = max(1, work_right - work_left)
+        work_height = max(1, work_bottom - work_top)
+        minimum_width = max(1, min(760, work_width - 40 if work_width > 40 else work_width))
+        minimum_height = max(1, min(520, work_height - 60 if work_height > 60 else work_height))
+        self.root.minsize(minimum_width, minimum_height)
+        initial_width, initial_height, x, y = _calculate_startup_geometry(work_area)
+        self.root.geometry(
+            f"{initial_width}x{initial_height}+"
+            f"{x}+{y}"
+        )
         self.root.configure(bg=self.theme_manager.color("page"))
 
         # Store the selected folder
@@ -202,7 +273,10 @@ class FileOrganiserApp:
         self.dashboard_page.pack(fill="both", expand=True)
         self.current_page = self.dashboard_page
         self.dashboard_content = tk.Frame(self.dashboard_page, bg=self.theme_manager.color("page"))
-        self.dashboard_content.place(x=0, y=0, relwidth=1, relheight=1)
+        self.dashboard_content.place(relx=0.5, y=0, anchor="n", width=1, height=1)
+        self.dashboard_page.bind(
+            "<Configure>", self._resize_dashboard_content, add="+"
+        )
 
         # Dashboard heading
         heading = tk.Label(
@@ -1527,8 +1601,78 @@ class FileOrganiserApp:
         self.saved_folders_canvas.itemconfigure(
             self._saved_folders_canvas_window, width=event.width
         )
+        for details, icon, title, status, path_label in getattr(
+            self, "_saved_folder_layouts", ()
+        ):
+            if details.winfo_exists():
+                self._fit_saved_folder_text(
+                    details.winfo_width(), icon, title, status, path_label
+                )
         self._update_saved_folders_scrollregion()
 
+    @staticmethod
+    def _fit_saved_folder_text(details_width, icon, title, status, path_label):
+        if details_width > 1:
+            available_name_width = max(
+                0,
+                details_width - icon.winfo_reqwidth()
+                - status.winfo_reqwidth() - 14,
+            )
+            full_name = getattr(title, "_saved_folder_full_name", title.cget("text"))
+            title_font = getattr(title, "_saved_folder_font", None)
+            if title_font is None:
+                title_font = tkfont.Font(root=title, font=title.cget("font"))
+                title._saved_folder_font = title_font
+            ellipsis = "..."
+            if title_font.measure(full_name) <= available_name_width:
+                displayed_name = full_name
+            else:
+                low = 0
+                high = len(full_name)
+                while low < high:
+                    middle = (low + high + 1) // 2
+                    candidate = full_name[:middle].rstrip() + ellipsis
+                    if title_font.measure(candidate) <= available_name_width:
+                        low = middle
+                    else:
+                        high = middle - 1
+                displayed_name = full_name[:low].rstrip() + ellipsis
+            title.configure(text=displayed_name, wraplength=0)
+            path_label.configure(wraplength=max(100, details_width))
+
+    def _create_saved_folder_badge(self, parent, text, foreground, background):
+        badge_font = tkfont.Font(root=self.root, family="Segoe UI", size=8, weight="bold")
+        width = badge_font.measure(text) + 18
+        height = badge_font.metrics("linespace") + 6
+        badge = tk.Canvas(
+            parent,
+            width=width,
+            height=height,
+            bg=self.theme_manager.color("surface"),
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        label = tk.Label(
+            badge,
+            text=text,
+            bg=background,
+            fg=foreground,
+            font=badge_font,
+        )
+        badge.create_polygon(
+            *self._rounded_card_points(width - 1, height - 1, radius=height / 2),
+            smooth=True,
+            splinesteps=10,
+            fill=background,
+            outline=background,
+        )
+        badge.create_window(
+            width / 2,
+            height / 2,
+            window=label,
+            anchor="center",
+        )
+        return badge
 
     def _bind_saved_folders_scroll(self, widget):
         widget.bind("<MouseWheel>", self._scroll_saved_folders, add="+")
@@ -1541,6 +1685,291 @@ class FileOrganiserApp:
         self._refresh_saved_folders()
         self._show_content_page(self.my_folders_page)
 
+    @staticmethod
+    def _rounded_card_points(width, height, radius=10):
+        radius = min(radius, width / 2, height / 2)
+        corners = (
+            (width - radius, radius, -90, 0),
+            (width - radius, height - radius, 0, 90),
+            (radius, height - radius, 90, 180),
+            (radius, radius, 180, 270),
+        )
+        points = []
+        for center_x, center_y, start_angle, end_angle in corners:
+            for step in range(13):
+                angle = math.radians(start_angle + (end_angle - start_angle) * step / 12)
+                points.extend((
+                    center_x + radius * math.cos(angle),
+                    center_y + radius * math.sin(angle),
+                ))
+        return tuple(points)
+
+    def _draw_saved_folder_card(self, card_canvas):
+        width = max(1, card_canvas.winfo_width())
+        height = max(1, card_canvas.winfo_height())
+        hovered = bool(getattr(card_canvas, "_saved_card_hovered", False))
+        points = self._rounded_card_points(width - 1, height - 1)
+        fill = self.theme_manager.color("surface")
+        outline = self.theme_manager.color("border_hover" if hovered else "border")
+        shape = getattr(card_canvas, "_saved_card_shape", None)
+        if shape is None:
+            card_canvas._saved_card_shape = card_canvas.create_polygon(
+                *points,
+                fill=fill,
+                outline=outline,
+                width=1,
+            )
+            card_canvas.tag_lower(card_canvas._saved_card_shape)
+        else:
+            card_canvas.coords(shape, *points)
+            card_canvas.itemconfigure(shape, fill=fill, outline=outline)
+
+    def _resize_saved_folder_card(self, card_canvas, event):
+        card_canvas.itemconfigure(
+            card_canvas._saved_card_window,
+            width=max(1, event.width - 16),
+        )
+        self._draw_saved_folder_card(card_canvas)
+
+    def _size_saved_folder_card_to_content(self, card_canvas, event):
+        card_canvas.configure(height=event.height + 12)
+        self._draw_saved_folder_card(card_canvas)
+
+    def _set_saved_folder_card_hover(self, card_canvas, hovered):
+        card_canvas._saved_card_hovered = hovered
+        self._draw_saved_folder_card(card_canvas)
+
+    def _clear_saved_folder_card_hover(self, card_canvas):
+        def update_hover():
+            if not card_canvas.winfo_exists():
+                return
+            pointer_widget = card_canvas.winfo_containing(
+                card_canvas.winfo_pointerx(), card_canvas.winfo_pointery()
+            )
+            is_child = False
+            while pointer_widget is not None:
+                if pointer_widget is card_canvas:
+                    is_child = True
+                    break
+                pointer_widget = getattr(pointer_widget, "master", None)
+            self._set_saved_folder_card_hover(card_canvas, is_child)
+
+        try:
+            card_canvas.after_idle(update_hover)
+        except tk.TclError:
+            return
+
+    def _create_saved_folder_action(
+        self, parent, label, action, command, disabled=False
+    ):
+        button = tk.Canvas(
+            parent,
+            width=108,
+            height=34,
+            bg=self.theme_manager.color("surface"),
+            highlightthickness=0,
+            borderwidth=0,
+            cursor="arrow" if disabled else "hand2",
+            takefocus=not disabled,
+        )
+        button._saved_action = action
+        button._saved_action_command = command
+        button._saved_action_disabled = disabled
+        button._saved_action_hovered = False
+        button._saved_action_pressed = False
+        button._saved_action_shape = button.create_polygon(
+            *self._rounded_card_points(107, 33, radius=7),
+            fill=self.theme_manager.color("surface"),
+            outline=self.theme_manager.color("border"),
+            width=1,
+            tags=("saved_action_shape",),
+        )
+
+        icon_color = self.theme_manager.color("muted")
+        if action == "open" and not disabled:
+            icon_color = self.theme_manager.color("accent_tinted_text")
+        elif action == "remove":
+            icon_color = self.theme_manager.color("muted")
+
+        if action == "open":
+            button.create_line(
+                10, 20, 10, 14, 13, 10, 19, 10, 21, 13,
+                25, 13, 23, 22, 12, 22, 10, 20,
+                fill=icon_color,
+                width=1.5,
+                joinstyle="round",
+                tags=("saved_action_icon",),
+            )
+            button.create_line(
+                11, 16, 23, 16,
+                fill=icon_color,
+                width=1.5,
+                tags=("saved_action_icon",),
+            )
+        else:
+            button.create_line(
+                11, 12, 23, 12,
+                fill=icon_color,
+                width=1.5,
+                tags=("saved_action_icon",),
+            )
+            button.create_line(
+                14, 10, 20, 10,
+                fill=icon_color,
+                width=1.5,
+                tags=("saved_action_icon",),
+            )
+            button.create_polygon(
+                12, 14, 22, 14, 21, 23, 13, 23,
+                fill=self.theme_manager.color("surface"),
+                outline=icon_color,
+                width=1.5,
+                tags=("saved_action_icon", "saved_action_trash_body"),
+            )
+            button.create_line(
+                15, 16, 15, 21,
+                fill=icon_color,
+                width=1,
+                tags=("saved_action_icon",),
+            )
+            button.create_line(
+                19, 16, 19, 21,
+                fill=icon_color,
+                width=1,
+                tags=("saved_action_icon",),
+            )
+
+        button._saved_action_label = button.create_text(
+            33,
+            17,
+            text=label,
+            anchor="w",
+            fill=icon_color,
+            font=("Segoe UI", 9),
+            tags=("saved_action_label",),
+        )
+        self._set_saved_folder_action_appearance(button)
+        button.bind(
+            "<Enter>",
+            lambda _event, widget=button:
+            self._set_saved_folder_action_hover(widget, True),
+            add="+",
+        )
+        button.bind(
+            "<Leave>",
+            lambda _event, widget=button:
+            self._set_saved_folder_action_hover(widget, False),
+            add="+",
+        )
+        button.bind(
+            "<Button-1>",
+            lambda event, widget=button:
+            self._press_saved_folder_action(event, widget),
+            add="+",
+        )
+        button.bind(
+            "<ButtonRelease-1>",
+            lambda event, widget=button:
+            self._release_saved_folder_action(event, widget),
+            add="+",
+        )
+        button.bind(
+            "<Return>",
+            lambda _event, widget=button: self._invoke_saved_folder_action(widget),
+            add="+",
+        )
+        button.bind(
+            "<space>",
+            lambda _event, widget=button: self._invoke_saved_folder_action(widget),
+            add="+",
+        )
+        return button
+
+    def _set_saved_folder_action_appearance(self, button):
+        action = button._saved_action
+        disabled = button._saved_action_disabled
+        hovered = button._saved_action_hovered and not disabled
+        pressed = button._saved_action_pressed and not disabled
+        if action == "open":
+            outline = self.theme_manager.color(
+                "border" if disabled else "accent"
+            )
+            foreground = self.theme_manager.color(
+                "muted" if disabled else "accent_tinted_text"
+            )
+            if pressed:
+                background = self.theme_manager.color("accent_soft_pressed")
+            elif hovered:
+                background = self.theme_manager.color("accent_soft")
+            else:
+                background = self.theme_manager.color("surface")
+        else:
+            outline = self.theme_manager.color(
+                "danger_text" if hovered or pressed else "border"
+            )
+            foreground = self.theme_manager.color(
+                "danger_text" if hovered or pressed else "muted"
+            )
+            if pressed:
+                background = self.theme_manager.color("danger_surface_hover")
+            elif hovered:
+                background = self.theme_manager.color("danger_surface")
+            else:
+                background = self.theme_manager.color("surface")
+
+        button.configure(bg=self.theme_manager.color("surface"))
+        button.itemconfigure(
+            button._saved_action_shape,
+            fill=background,
+            outline=outline,
+        )
+        button.itemconfigure("saved_action_icon", fill=foreground)
+        button.itemconfigure("saved_action_label", fill=foreground)
+        if action == "remove":
+            button.itemconfigure(
+                "saved_action_trash_body",
+                fill=background,
+                outline=foreground,
+            )
+
+    def _set_saved_folder_action_hover(self, button, hovered):
+        if button._saved_action_disabled:
+            return
+        button._saved_action_hovered = hovered
+        self._set_saved_folder_action_appearance(button)
+
+    def _press_saved_folder_action(self, event, button):
+        if button._saved_action_disabled:
+            return "break"
+        button._saved_action_pressed = True
+        button._saved_action_hovered = True
+        self._set_saved_folder_action_appearance(button)
+        return "break"
+
+    def _release_saved_folder_action(self, event, button):
+        if button._saved_action_disabled:
+            return "break"
+        invoke = (
+            button._saved_action_pressed
+            and 0 <= event.x < button.winfo_width()
+            and 0 <= event.y < button.winfo_height()
+        )
+        button._saved_action_pressed = False
+        button._saved_action_hovered = (
+            0 <= event.x < button.winfo_width()
+            and 0 <= event.y < button.winfo_height()
+        )
+        self._set_saved_folder_action_appearance(button)
+        if invoke:
+            button._saved_action_command()
+        return "break"
+
+    @staticmethod
+    def _invoke_saved_folder_action(button):
+        if button._saved_action_disabled:
+            return "break"
+        button._saved_action_command()
+        return "break"
 
     def _refresh_saved_folders(self):
         try:
@@ -1554,6 +1983,7 @@ class FileOrganiserApp:
 
         for child in self.saved_folders_rows.winfo_children():
             child.destroy()
+        self._saved_folder_layouts = []
 
         if not records:
             empty_label = tk.Label(
@@ -1574,39 +2004,143 @@ class FileOrganiserApp:
             available = os.path.isdir(folder_path)
             folder_name = os.path.basename(os.path.normpath(folder_path)) or folder_path
 
-            row = tk.Frame(
+            card_canvas = tk.Canvas(
                 self.saved_folders_rows,
-                bg=self.theme_manager.color("surface"),
-                padx=14,
-                pady=8
+                bg=self.theme_manager.color("page"),
+                highlightthickness=0,
+                borderwidth=0,
             )
-            row.pack(fill="x")
-            tk.Label(
-                row,
-                text=f"{folder_name} ({'Available' if available else 'Unavailable'})",
+            card_canvas.pack(fill="x", padx=14, pady=(10, 0))
+            card = tk.Frame(
+                card_canvas,
+                bg=self.theme_manager.color("surface"),
+                padx=8,
+                pady=3
+            )
+            card_canvas._saved_card_hovered = False
+            card_canvas._saved_card_shape = None
+            card_canvas._saved_card_window = card_canvas.create_window(
+                (8, 6), window=card, anchor="nw"
+            )
+            card_canvas.bind(
+                "<Configure>",
+                lambda event, canvas=card_canvas:
+                self._resize_saved_folder_card(canvas, event),
+                add="+",
+            )
+            card.bind(
+                "<Configure>",
+                lambda event, canvas=card_canvas:
+                self._size_saved_folder_card_to_content(canvas, event),
+                add="+",
+            )
+            card_canvas.bind(
+                "<Enter>",
+                lambda _event, canvas=card_canvas:
+                self._set_saved_folder_card_hover(canvas, True),
+                add="+",
+            )
+            card_canvas.bind(
+                "<Leave>",
+                lambda _event, canvas=card_canvas:
+                self._clear_saved_folder_card_hover(canvas),
+                add="+",
+            )
+
+            content_row = tk.Frame(card, bg=self.theme_manager.color("surface"))
+            content_row.pack(fill="x")
+            content_row.grid_columnconfigure(0, weight=1)
+            actions = tk.Frame(content_row, bg=self.theme_manager.color("surface"))
+            actions.grid_columnconfigure(0, weight=1, uniform="saved_folder_actions")
+            actions.grid_columnconfigure(1, weight=1, uniform="saved_folder_actions")
+            actions.grid(row=0, column=1, sticky="ne", padx=(12, 0))
+            details = tk.Frame(content_row, bg=self.theme_manager.color("surface"))
+            details.grid(row=0, column=0, sticky="nsew")
+
+            title_row = tk.Frame(details, bg=self.theme_manager.color("surface"))
+            title_row.pack(fill="x")
+            folder_icon = tk.Label(
+                title_row,
+                text="\U0001F4C1",
+                bg=self.theme_manager.color("accent_soft"),
+                fg=self.theme_manager.color("accent"),
+                font=("Segoe UI Emoji", 11),
+                padx=6,
+                pady=2,
+            )
+            folder_icon.grid(row=0, column=0, sticky="nw", padx=(0, 7))
+            title = tk.Label(
+                title_row,
+                text=folder_name,
                 bg=self.theme_manager.color("surface"),
                 fg=self.theme_manager.color("text"),
-                font=("Segoe UI", 12, "bold")
-            ).pack(anchor="w")
-            tk.Label(
-                row,
+                font=("Segoe UI", 12, "bold"),
+                anchor="w"
+            )
+            title._saved_folder_full_name = folder_name
+            title._saved_folder_font = tkfont.Font(
+                root=self.root,
+                font=title.cget("font")
+            )
+            title.grid(row=0, column=1, sticky="nw")
+            status_text = "Available" if available else "Unavailable"
+            status_background = (
+                self.theme_manager.color("success_surface")
+                if available else self.theme_manager.color("danger_surface")
+            )
+            status_color = (
+                self.theme_manager.color("success_text")
+                if available else self.theme_manager.color("danger_text")
+            )
+            status = self._create_saved_folder_badge(
+                title_row,
+                status_text,
+                status_color,
+                status_background,
+            )
+            status.grid(row=0, column=2, sticky="nw", padx=(7, 0))
+
+            path_label = tk.Label(
+                details,
                 text=folder_path,
                 bg=self.theme_manager.color("surface"),
                 fg=self.theme_manager.color("muted"),
-                font=("Segoe UI", 9)
-            ).pack(anchor="w")
-            tk.Button(
-                row,
-                text="Open Folder",
-                command=lambda path=folder_path: self.use_saved_folder(path),
-                state="normal" if available else "disabled"
-            ).pack(side="left", pady=(4, 0))
-            tk.Button(
-                row,
-                text="Remove",
-                command=lambda folder_id=record["id"]: self.remove_saved_folder(folder_id)
-            ).pack(side="left", padx=(6, 0), pady=(4, 0))
-            self._bind_saved_folders_scroll(row)
+                font=("Segoe UI", 9),
+                anchor="w",
+                justify="left",
+                wraplength=max(240, self.saved_folders_canvas.winfo_width() - 72)
+            )
+            path_label.pack(fill="x", pady=(3, 0))
+            self._saved_folder_layouts.append(
+                (details, folder_icon, title, status, path_label)
+            )
+            details.bind(
+                "<Configure>",
+                lambda event, icon=folder_icon, folder_title=title,
+                folder_status=status, folder_path_label=path_label:
+                self._fit_saved_folder_text(
+                    event.width, icon, folder_title, folder_status,
+                    folder_path_label
+                ),
+                add="+",
+            )
+            open_button = self._create_saved_folder_action(
+                actions,
+                "Open Folder",
+                "open",
+                lambda path=folder_path: self.use_saved_folder(path),
+                disabled=not available,
+            )
+            open_button.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+            remove_button = self._create_saved_folder_action(
+                actions,
+                "Remove",
+                "remove",
+                lambda folder_id=record["id"]:
+                self.remove_saved_folder(folder_id),
+            )
+            remove_button.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+            self._bind_saved_folders_scroll(card_canvas)
 
     def save_current_folder(self):
         if self.organising or self.scanning:
@@ -1970,6 +2504,18 @@ class FileOrganiserApp:
         value_label.pack(anchor="w", pady=8)
         return value_label
 
+    def _resize_dashboard_content(self, event):
+        if event.widget is not self.dashboard_page or event.width <= 1:
+            return
+        content_width = min(1280, max(1, event.width - min(48, event.width - 1)))
+        self.dashboard_content.place_configure(
+            relx=0.5,
+            x=0,
+            y=0,
+            anchor="n",
+            width=content_width,
+            height=max(1, event.height)
+        )
 
     # ==========================
     # FOLDER SELECTION
